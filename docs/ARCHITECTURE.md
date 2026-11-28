@@ -380,12 +380,18 @@ Large follow-ups needing dedicated design, real hardware, or OS services to veri
   and is clipped; there is no API to composite an app-owned GPU texture yet. When
   one is added, it should be drawn as a textured quad through the same `clip_cov`
   (the image pipeline's path), not overpainted afterwards.
-- **Path joins-caps enum / dashes / per-path opacity / big fills** — `NodeType.path`
-  strokes with round caps+joins (capsule SDF) and fills with non-zero winding
-  evaluated per pixel over the path's edges (a `kind` flag in the same instance
-  buffer, so fill + stroke are one batch). Fill cost is bbox pixels × edges; if
-  large vector art shows up, bin edges into horizontal bands per fill. Each of
-  the rest is a real cost, not a taboo: a joins/caps enum
+- **Path joins-caps enum / dashes / per-path opacity / even-odd / gradient fills /
+  big fills** — `NodeType.path` strokes with round caps+joins (capsule SDF) and
+  fills by exact area coverage: each edge adds the signed area it sweeps inside
+  the device pixel, non-zero is `min(|sum|, 1)`. Fill and stroke share the
+  instance buffer (a `kind` flag; a fill head is followed by its edges, which the
+  bake keeps contiguous and a debug check asserts), so they are one batch. Fill
+  cost is bbox pixels × edges; if large vector art shows up, bin edges into
+  horizontal bands per fill. Even-odd is a one-line change in the shader once
+  someone needs it; gradient/image fills need the rect shader's gradient path
+  ported. AA ramps elsewhere (rects, the path stroke) are still sized in logical
+  px, so they blur over 2 device px at scale 2; the fill is the first to measure
+  in device px. Each of the rest is a real cost, not a taboo: a joins/caps enum
   waits for a control that needs miter (same gate as the tri-state); per-path
   opacity needs an offscreen coverage pass (overlapping capsules double-blend at
   joints otherwise); dashes are a fast-follow once AA is proven on hardware.

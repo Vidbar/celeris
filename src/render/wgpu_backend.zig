@@ -370,7 +370,7 @@ const WGSL_PATH = WGSL_CLIP ++
     \\    z_index: f32, clip_id: f32, kind: f32,
     \\}
     \\@group(0) @binding(0) var<storage, read> insts: array<PathInstance>;
-    \\struct U { vp_w: f32, vp_h: f32, _a: f32, _b: f32 }
+    \\struct U { vp_w: f32, vp_h: f32, scale: f32, _b: f32 }
     \\@group(0) @binding(1) var<uniform> u: U;
     \\struct VOut {
     \\    @builtin(position) pos: vec4<f32>,
@@ -409,39 +409,70 @@ const WGSL_PATH = WGSL_CLIP ++
     \\    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
     \\    return length(pa - ba * h);
     \\}
+    \\// Fraction of the unit cell [x0, x0+1) lying to the right of x.
+    \\fn right_frac(x: f32, x0: f32) -> f32 {
+    \\    return clamp(x0 + 1.0 - x, 0.0, 1.0);
+    \\}
+    \\// Signed area this edge (device px) contributes to the winding number
+    \\// averaged over the pixel cell at (x0, y0): ∫ dy · (part of the cell right
+    \\// of the edge), over the edge clipped to the cell's rows. Exact for a line:
+    \\// the integrand is piecewise linear in y, split where x crosses x0 / x0+1.
+    \\fn edge_area(a: vec2<f32>, b: vec2<f32>, x0: f32, y0: f32) -> f32 {
+    \\    if (a.y == b.y) { return 0.0; }
+    \\    let ylo = max(min(a.y, b.y), y0);
+    \\    let yhi = min(max(a.y, b.y), y0 + 1.0);
+    \\    if (ylo >= yhi) { return 0.0; }
+    \\    let inv = (b.x - a.x) / (b.y - a.y);
+    \\    let xl = a.x + (ylo - a.y) * inv;
+    \\    let xh = a.x + (yhi - a.y) * inv;
+    \\    let dx = xh - xl;
+    \\    var t1: f32 = 0.0;
+    \\    var t2: f32 = 1.0;
+    \\    if (abs(dx) > 1e-6) {
+    \\        let ta = clamp((x0 - xl) / dx, 0.0, 1.0);
+    \\        let tb = clamp((x0 + 1.0 - xl) / dx, 0.0, 1.0);
+    \\        t1 = min(ta, tb);
+    \\        t2 = max(ta, tb);
+    \\    }
+    \\    let m0 = right_frac(xl + dx * (t1 * 0.5), x0) * t1;
+    \\    let m1 = right_frac(xl + dx * ((t1 + t2) * 0.5), x0) * (t2 - t1);
+    \\    let m2 = right_frac(xl + dx * ((t2 + 1.0) * 0.5), x0) * (1.0 - t2);
+    \\    return select(-1.0, 1.0, b.y > a.y) * (yhi - ylo) * (m0 + m1 + m2);
+    \\}
     \\@fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
     \\    let it = insts[in.idx];
     \\    if (in.px.x < it.clip_x || in.px.y < it.clip_y ||
     \\        in.px.x > it.clip_x + it.clip_w || in.px.y > it.clip_y + it.clip_h) { discard; }
-    \\    var d: f32;
+    \\    var cov: f32;
     \\    if (it.kind > 0.5) {
-    \\        // Fill: non-zero winding number over the edges that follow this
-    \\        // instance, signed distance to the nearest edge for the AA ramp.
+    \\        // Fill: analytic area coverage. Each edge adds the signed area it
+    \\        // sweeps inside this device pixel; the sum is the winding number
+    \\        // averaged over the pixel, and non-zero is min(|sum|, 1). Interior
+    \\        // edges (nested same-direction contours, self-overlap) cancel or
+    \\        // saturate, so they leave no seam; slivers and sharp tips get their
+    \\        // true partial coverage. One pass over the edges.
+    \\        let s = select(u.scale, 1.0, u.scale <= 0.0);
+    \\        let cell = floor(in.px * s);
     \\        let n = u32(it.half_width);
-    \\        let p = in.px;
-    \\        var w: i32 = 0;
-    \\        var dmin: f32 = 1e9;
+    \\        var acc: f32 = 0.0;
     \\        for (var k: u32 = 1u; k <= n; k = k + 1u) {
     \\            let e = insts[in.idx + k];
-    \\            let a = vec2(e.ax, e.ay);
-    \\            let b = vec2(e.bx, e.by);
-    \\            dmin = min(dmin, sd_seg(p, a, b));
-    \\            let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
-    \\            if (a.y <= p.y) {
-    \\                if (b.y > p.y && side > 0.0) { w = w + 1; }
-    \\            } else {
-    \\                if (b.y <= p.y && side < 0.0) { w = w - 1; }
-    \\            }
+    \\            acc = acc + edge_area(vec2(e.ax, e.ay) * s, vec2(e.bx, e.by) * s, cell.x, cell.y);
     \\        }
-    \\        d = select(dmin, -dmin, w != 0);
+    \\        cov = min(abs(acc), 1.0);
     \\    } else {
-    \\        d = sd_seg(in.px, vec2(it.ax, it.ay), vec2(it.bx, it.by)) - it.half_width;
+    \\        let d = sd_seg(in.px, vec2(it.ax, it.ay), vec2(it.bx, it.by)) - it.half_width;
+    \\        cov = 1.0 - smoothstep(-0.7, 0.7, d);
     \\    }
-    \\    let a = it.ca * (1.0 - smoothstep(-0.7, 0.7, d)) * clip_cov(it.clip_id, in.px);
+    \\    let a = it.ca * cov * clip_cov(it.clip_id, in.px);
     \\    if (a < 0.002) { discard; }
     \\    return vec4(it.cr, it.cg, it.cb, a);
     \\}
 ;
+
+/// WebGPU's guaranteed minimum for `maxStorageBufferBindingSize` (128 MiB). The
+/// path pipeline binds its whole instance buffer, so a frame stays under it.
+const max_storage_binding_bytes: usize = 128 << 20;
 
 const TextUniforms = extern struct {
     vp_w: f32,
@@ -907,7 +938,7 @@ pub const WgpuBackend = struct {
             .{
                 .nextInChain = null,
                 .binding = 1,
-                .visibility = wgpu.WGPUShaderStage_Vertex,
+                .visibility = wgpu.WGPUShaderStage_Vertex | wgpu.WGPUShaderStage_Fragment, // fragment: the path fill reads `scale`
                 .buffer = .{
                     .nextInChain = null,
                     .type = wgpu.WGPUBufferBindingType_Uniform,
@@ -1688,11 +1719,18 @@ pub const WgpuBackend = struct {
         /// than `prims` — extra rects paint last within their z.
         rect_orders: []const u32,
         image_prims: []const renderer_mod.ImagePrimitive,
-        path_prims: []const renderer_mod.PathSegPrim,
-        path_orders: []const u32,
+        path_prims_all: []const renderer_mod.PathSegPrim,
+        path_orders_all: []const u32,
         /// The bake's rounded-clip table (`renderer.bakeRegistry`'s `clip_out`).
         clips: []const renderer_mod.ClipEntry,
     ) !void {
+        // Cap path instances at what one storage-buffer binding can hold, never
+        // splitting a fill from its edges. A frame past it drops trailing paths.
+        const max_path_inst = max_storage_binding_bytes / @sizeOf(renderer_mod.PathSegPrim);
+        const path_n = renderer_mod.pathPrefixWithin(path_prims_all, max_path_inst);
+        if (path_n < path_prims_all.len) log.warn("path instances capped: {d} of {d} drawn\n", .{ path_n, path_prims_all.len });
+        const path_prims = path_prims_all[0..path_n];
+        const path_orders = path_orders_all[0..@min(path_orders_all.len, path_n)];
         // Draw all primitives in the inst_buf
         const fz = prof.zone(@src());
         defer fz.end();
@@ -1751,7 +1789,7 @@ pub const WgpuBackend = struct {
             if (path_bytes > 0) wgpu.wgpuQueueWriteBuffer(self.queue, self.p_inst_buf, 0, path_prims.ptr, path_bytes);
 
             // Upload viewport sizes
-            const vp = [_]f32{ @floatFromInt(self.width), @floatFromInt(self.height), 0.0, 0.0 };
+            const vp = [_]f32{ @floatFromInt(self.width), @floatFromInt(self.height), self.scale, 0.0 }; // [2]: DPI scale (path fill coverage; rect shader ignores it)
             wgpu.wgpuQueueWriteBuffer(self.queue, self.uni_buf, 0, &vp, @sizeOf(f32) * 4);
 
             var batches = std.array_list.Managed(DrawBatch).init(self.allocator);
@@ -2141,7 +2179,7 @@ test "GPU: path fill paints non-zero inside, nothing outside, an antialiased edg
     var atlas = try text.FontAtlas.init(std.testing.allocator, ttf, 16.0);
     defer atlas.deinit();
     const W = 128;
-    const H = 100;
+    const H = 140;
     var be = WgpuBackend.init(std.testing.allocator, null, W, H, 1.0, true, &atlas) catch return error.SkipZigTest;
     defer be.deinit();
 
@@ -2153,9 +2191,11 @@ test "GPU: path fill paints non-zero inside, nothing outside, an antialiased edg
     const root = try registry.createNode(.box);
     const arrow = try registry.createNode(.path);
     const rings = try registry.createNode(.path);
+    const plain = try registry.createNode(.path);
     registry.appendChild(root, arrow);
     registry.appendChild(root, rings);
-    for ([_]reg.NodeId{ root, arrow, rings }) |id| try store.registerNode(id);
+    registry.appendChild(root, plain);
+    for ([_]reg.NodeId{ root, arrow, rings, plain }) |id| try store.registerNode(id);
     try store.setStyle(root, .background, props.PropValue.rgbA(255, 255, 255, 1));
     // Arrow: three vertices + close, red fill, no border_width → no stroke.
     try store.setStyle(arrow, .background, props.PropValue.rgbA(255, 0, 0, 1));
@@ -2171,9 +2211,14 @@ test "GPU: path fill paints non-zero inside, nothing outside, an antialiased edg
         .{ .x = 10, .y = 10, .move = 1 }, .{ .x = 30, .y = 10 }, .{ .x = 30, .y = 30 }, .{ .x = 10, .y = 30, .close = 1 },
     };
     try store.setPath(rings, &rv);
+    // Same rings, fill only: the inner contour lies inside the filled region and
+    // must not leave an antialiased seam.
+    try store.setStyle(plain, .background, props.PropValue.rgbA(0, 255, 0, 1));
+    try store.setPath(plain, &rv);
     registry.getNode(root).?.geometry = .{ .x = 0, .y = 0, .width = W, .height = H };
     registry.getNode(arrow).?.geometry = .{ .x = 10, .y = 20, .width = 60, .height = 60 };
     registry.getNode(rings).?.geometry = .{ .x = 80, .y = 30, .width = 40, .height = 40 };
+    registry.getNode(plain).?.geometry = .{ .x = 80, .y = 90, .width = 40, .height = 40 };
 
     var prims = std.array_list.Managed(renderer_mod.RectPrimitive).init(std.testing.allocator);
     defer prims.deinit();
@@ -2208,6 +2253,166 @@ test "GPU: path fill paints non-zero inside, nothing outside, an antialiased edg
     try std.testing.expectEqual([3]u8{ 0, 255, 0 }, at(px, 100, 50));
     // The stroke paints over the fill along the outer square's edge.
     try std.testing.expectEqual([3]u8{ 0, 0, 255 }, at(px, 80, 50));
+    // No seam along the inner contour of the fill-only rings (inner edge x = 90).
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, at(px, 89, 110));
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, at(px, 90, 110));
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, at(px, 110, 100));
+}
+
+/// Test scene for the fill pixel tests: a white root plus path nodes, baked and
+/// rendered headless at `scale`, read back as RGB rows of physical pixels.
+const FillScene = struct {
+    registry: reg.UIRegistry,
+    store: props.PropertyStore,
+    root: reg.NodeId,
+
+    fn init(self: *FillScene, w: f32, h: f32) !void {
+        self.registry = reg.UIRegistry.init(std.testing.allocator);
+        self.store = props.PropertyStore.init(std.testing.allocator);
+        self.store.setRegistry(&self.registry);
+        self.root = try self.registry.createNode(.box);
+        try self.store.registerNode(self.root);
+        try self.store.setStyle(self.root, .background, props.PropValue.rgbA(255, 255, 255, 1));
+        self.registry.getNode(self.root).?.geometry = .{ .x = 0, .y = 0, .width = w, .height = h };
+    }
+    fn deinit(self: *FillScene) void {
+        self.store.deinit();
+        self.registry.deinit();
+    }
+    fn box(self: *FillScene, parent: reg.NodeId, x: f32, y: f32, w: f32, h: f32) !reg.NodeId {
+        const id = try self.registry.createNode(.box);
+        self.registry.appendChild(parent, id);
+        try self.store.registerNode(id);
+        self.registry.getNode(id).?.geometry = .{ .x = x, .y = y, .width = w, .height = h };
+        return id;
+    }
+    fn path(self: *FillScene, parent: reg.NodeId, x: f32, y: f32, verts: []path_mod.PathVertex, bg: [3]u8) !reg.NodeId {
+        const id = try self.registry.createNode(.path);
+        self.registry.appendChild(parent, id);
+        try self.store.registerNode(id);
+        try self.store.setPath(id, verts);
+        try self.store.setStyle(id, .background, props.PropValue.rgbA(bg[0], bg[1], bg[2], 1));
+        const bb = path_mod.bounds(verts);
+        self.registry.getNode(id).?.geometry = .{ .x = x, .y = y, .width = bb.width(), .height = bb.height() };
+        return id;
+    }
+    /// Renders and returns tightly packed BGRA8 (caller frees).
+    fn render(self: *FillScene, be: *WgpuBackend) ![]u8 {
+        var prims = std.array_list.Managed(renderer_mod.RectPrimitive).init(std.testing.allocator);
+        defer prims.deinit();
+        var images = std.array_list.Managed(renderer_mod.ImagePrimitive).init(std.testing.allocator);
+        defer images.deinit();
+        var paths = std.array_list.Managed(renderer_mod.PathSegPrim).init(std.testing.allocator);
+        defer paths.deinit();
+        var hits = std.array_list.Managed(renderer_mod.HitNode).init(std.testing.allocator);
+        defer hits.deinit();
+        var clips = renderer_mod.ClipTable.init(std.testing.allocator);
+        defer clips.deinit();
+        var orders = renderer_mod.PaintOrders.init(std.testing.allocator);
+        defer orders.deinit();
+        try renderer_mod.bakeRegistryOrdered(&self.registry, &self.store, &prims, &images, &paths, &hits, &clips, null, null, .pointer, std.testing.allocator, be.scale, &orders);
+        try be.renderFrame(&self.registry, &self.store, prims.items, orders.rects.items, images.items, paths.items, orders.paths.items, clips.items);
+        return be.readPixels(std.testing.allocator);
+    }
+};
+
+fn rgbAt(buf: []const u8, row_px: usize, x: usize, y: usize) [3]u8 {
+    const i = (y * row_px + x) * 4; // BGRA
+    return .{ buf[i + 2], buf[i + 1], buf[i] };
+}
+
+test "GPU: path fill coverage — concave, reversed hole, open subpath, self-crossing, sliver, opacity with same-color stroke, clip" {
+    const ttf = try loadTestFontForBackend(std.testing.allocator);
+    defer std.testing.allocator.free(ttf);
+    var atlas = try text.FontAtlas.init(std.testing.allocator, ttf, 16.0);
+    defer atlas.deinit();
+    const W = 256;
+    const H = 128;
+    var be = WgpuBackend.init(std.testing.allocator, null, W, H, 1.0, true, &atlas) catch return error.SkipZigTest;
+    defer be.deinit();
+    var sc: FillScene = undefined;
+    try sc.init(W, H);
+    defer sc.deinit();
+    const red = [3]u8{ 255, 0, 0 };
+
+    // Concave chevron: the notch stays empty.
+    var chevron = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 40, .y = 20 }, .{ .x = 0, .y = 40 }, .{ .x = 15, .y = 20, .close = 1 } };
+    _ = try sc.path(sc.root, 10, 10, &chevron, red);
+    // Hole: inner contour wound the other way → empty under non-zero.
+    var holed = [_]path_mod.PathVertex{
+        .{ .x = 0, .y = 0 },              .{ .x = 40, .y = 0 },  .{ .x = 40, .y = 40 }, .{ .x = 0, .y = 40, .close = 1 },
+        .{ .x = 10, .y = 10, .move = 1 }, .{ .x = 10, .y = 30 }, .{ .x = 30, .y = 30 }, .{ .x = 30, .y = 10, .close = 1 },
+    };
+    _ = try sc.path(sc.root, 60, 10, &holed, .{ 0, 255, 0 });
+    // Open subpath: filled as if closed.
+    var open = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 40, .y = 20 }, .{ .x = 0, .y = 40 } };
+    _ = try sc.path(sc.root, 110, 10, &open, .{ 0, 0, 255 });
+    // Self-crossing bow tie: both lobes have winding ±1 → both filled.
+    var bowtie = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 40, .y = 40 }, .{ .x = 40, .y = 0 }, .{ .x = 0, .y = 40, .close = 1 } };
+    _ = try sc.path(sc.root, 160, 10, &bowtie, red);
+    // Sliver narrowing to a tip thinner than a pixel.
+    var sliver = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 80, .y = 1.5 }, .{ .x = 0, .y = 3, .close = 1 } };
+    _ = try sc.path(sc.root, 10, 60, &sliver, red);
+    // Opacity 0.5, red fill under a 4px red stroke.
+    var square = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 40, .y = 0 }, .{ .x = 40, .y = 40 }, .{ .x = 0, .y = 40, .close = 1 } };
+    const sq = try sc.path(sc.root, 110, 70, &square, red);
+    try sc.store.setStyle(sq, .border_color, props.PropValue.rgbA(255, 0, 0, 1));
+    try sc.store.setStyle(sq, .border_width, .{ .dimension = .{ .value = 4, .unit = .px } });
+    try sc.store.setStyle(sq, .opacity, .{ .number = 0.5 });
+    // Clip: a 20×20 overflow-hidden box around a 40×40 fill.
+    const clipper = try sc.box(sc.root, 170, 70, 20, 20);
+    try sc.store.setModifier(clipper, .overflow_hidden, .{ .number = 1 });
+    var big = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 40, .y = 0 }, .{ .x = 40, .y = 40 }, .{ .x = 0, .y = 40, .close = 1 } };
+    _ = try sc.path(clipper, 170, 70, &big, .{ 0, 0, 255 });
+
+    const px = try sc.render(&be);
+    defer std.testing.allocator.free(px);
+    const white = [3]u8{ 255, 255, 255 };
+    try std.testing.expectEqual(red, rgbAt(px, W, 35, 30)); // chevron body
+    try std.testing.expectEqual(white, rgbAt(px, W, 15, 30)); // chevron notch
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, rgbAt(px, W, 65, 30)); // ring
+    try std.testing.expectEqual(white, rgbAt(px, W, 80, 30)); // hole
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, rgbAt(px, W, 120, 30)); // open → closed
+    try std.testing.expectEqual(red, rgbAt(px, W, 165, 30)); // left lobe
+    try std.testing.expectEqual(red, rgbAt(px, W, 195, 30)); // right lobe
+    try std.testing.expectEqual(white, rgbAt(px, W, 180, 15)); // between lobes
+    // Sliver tip (~0.4px thick at x=80): partial, neither dropped nor solid.
+    const tip = rgbAt(px, W, 80, 61);
+    try std.testing.expect(tip[0] == 255 and tip[1] > 60 and tip[1] < 230);
+    // Opacity: interior is half red over white.
+    const inner = rgbAt(px, W, 130, 90);
+    try std.testing.expect(inner[0] == 255 and inner[1] > 118 and inner[1] < 138);
+    // Fill meets same-color stroke with no gap: nothing lighter than the
+    // half-red interior from just inside the stroke's outer AA pixel (108) inward.
+    for (109..131) |x| try std.testing.expect(rgbAt(px, W, x, 90)[1] <= inner[1] + 2);
+    // Clip: inside the 20×20 box blue, outside it background.
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, rgbAt(px, W, 175, 75));
+    try std.testing.expectEqual(white, rgbAt(px, W, 200, 100));
+}
+
+test "GPU: path fill coverage is measured in device pixels at scale 2" {
+    const ttf = try loadTestFontForBackend(std.testing.allocator);
+    defer std.testing.allocator.free(ttf);
+    var atlas = try text.FontAtlas.init(std.testing.allocator, ttf, 16.0);
+    defer atlas.deinit();
+    var be = WgpuBackend.init(std.testing.allocator, null, 64, 64, 2.0, true, &atlas) catch return error.SkipZigTest;
+    defer be.deinit();
+    var sc: FillScene = undefined;
+    try sc.init(64, 64);
+    defer sc.deinit();
+    // Square whose left edge is at logical 10.25 (the node origin snaps to the
+    // device grid, so the quarter pixel lives in the vertices): half a device
+    // pixel into device column 20.
+    var square = [_]path_mod.PathVertex{ .{ .x = 0.25, .y = 0 }, .{ .x = 20.25, .y = 0 }, .{ .x = 20.25, .y = 20 }, .{ .x = 0.25, .y = 20, .close = 1 } };
+    _ = try sc.path(sc.root, 10, 10, &square, .{ 255, 0, 0 });
+    const px = try sc.render(&be);
+    defer std.testing.allocator.free(px);
+    const PW = 128;
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, rgbAt(px, PW, 19, 40)); // fully outside
+    try std.testing.expectEqual([3]u8{ 255, 0, 0 }, rgbAt(px, PW, 21, 40)); // fully inside
+    // Device column 20 is half covered: a 1-device-pixel ramp, not 2.
+    const half = rgbAt(px, PW, 20, 40);
+    try std.testing.expect(half[1] > 110 and half[1] < 145);
 }
 
 test "BUG: a second engine's init must not steal the shared wgpu instance/adapter/device from the first" {

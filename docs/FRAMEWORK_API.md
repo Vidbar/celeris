@@ -1578,17 +1578,31 @@ Underneath the widgets and bindings, `UIBuilder` (`ctx.builder`, aka `b`) provid
   otherwise a cubic Bézier; `move != 0` starts a subpath, `close != 0` shuts it.
   Style the returned id with `b.background` / `b.backgroundOf` (fill),
   `b.borderColor` / `b.borderWidth` (stroke) and `b.opacity` (multiplies both).
-  **Fill** uses the **non-zero** winding rule with an antialiased edge; every
-  subpath is implicitly closed for filling (as in SVG), so `close` only matters
-  for the stroke. **Stroke:** an explicit `borderWidth` decides (`0` = none);
-  without one, a filled path has no stroke and an unfilled path strokes 1px, so
-  a bare path is never invisible. Fill paints under the stroke and both respect
-  `zIndex` and ancestor clips. An arrowhead is three vertices with `close` on the
-  last plus `backgroundOf`. Opacity is per primitive, not per group: a
-  translucent stroke shows the fill through it and darkens at its own joints.
-  Fill cost is bounding-box pixels × edges: fine for icons, arrows and
-  node-editor shapes, not for full-screen vector art. Round caps/joins only; no
-  dashes or miter joins (see ARCHITECTURE.md's deferred list).
+  **Fill** (`background` color; alpha 0 = no fill) uses the **non-zero** winding
+  rule; even-odd is not offered. Every subpath is implicitly closed for filling
+  (as in SVG), so `close` only matters for the stroke. Overlapping contours that
+  run the same way stay filled; to cut a **hole**, wind the inner contour the
+  opposite way. Edges are antialiased by exact area coverage per device pixel,
+  so slivers, sharp tips and contours inside the filled region render without
+  seams. Cubics use the same flattening as the stroke.
+  **Stroke:**
+
+  | `borderWidth` | `borderColor` | `background` | Stroke |
+  |---|---|---|---|
+  | set | any | any | that width (`0` = none) |
+  | unset | visible color | any | 1px in that color |
+  | unset | unset or alpha 0 | filled | none |
+  | unset | unset or alpha 0 | none | 1px black (a bare path is never invisible) |
+
+  Fill paints under the stroke; both follow `opacity`, `zIndex` and ancestor
+  clips. An arrowhead is three vertices with `close` on the last plus
+  `backgroundOf`. Opacity is per primitive, not per group: under a translucent
+  stroke the fill shows through (darker band on the stroke's inner half), and the
+  stroke darkens at its own joints, as in SVG.
+  Fill cost is bounding-box pixels × edges, one pass: fine for icons, arrows,
+  markers and node-editor shapes (up to a few hundred edges), not for
+  full-screen vector art. Round caps/joins only; no dashes, miter joins,
+  gradient or image fills (see ARCHITECTURE.md's deferred list).
   The node's intrinsic size is the vertex bounding box; author paths in local
   coords starting near the origin. C-ABI: `celeris_node_create(e, 3)` +
   `celeris_node_set_path`.

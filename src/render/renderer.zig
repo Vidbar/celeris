@@ -656,10 +656,15 @@ fn bakeNodeRecursive(
                 if (ctx.store.getStyle(node_id, .background)) |bg| {
                     if (bg == .color and bg.color.a > 0) fill_col = bg.color;
                 }
-                // Stroke: an explicit `border_width` decides (`<= 0` → none).
-                // Without one, a filled path has no stroke and an unfilled path
-                // keeps the 1px default, so a bare path is never invisible.
+                // Stroke rule (FRAMEWORK_API.md, `b.path`):
+                //   border_width set          → that width (`<= 0` → none)
+                //   else border_color visible → 1px in that color
+                //   else filled               → no stroke
+                //   else                      → 1px black (a bare path is never invisible)
                 var stroke_w: f32 = if (fill_col == null) 1.0 else 0.0;
+                if (ctx.store.getStyle(node_id, .border_color)) |bc| {
+                    if (bc == .color and bc.color.a > 0) stroke_w = 1.0;
+                }
                 if (ctx.store.getStyle(node_id, .border_width)) |bw| {
                     if (bw == .dimension) stroke_w = bw.dimension.value;
                 }
@@ -1059,13 +1064,62 @@ pub fn bakeRegistryOrdered(
     for (sortable_imgs.items) |si| {
         try img_out.append(si.prim);
     }
+    const path_base = path_out.items.len;
     for (sortable_paths.items) |sp| {
         try path_out.append(sp.prim);
         if (orders) |o| try o.paths.append(sp.draw_order);
     }
+    if (std.debug.runtime_safety) assertFillGroups(path_out.items[path_base..]);
     for (hit_list_nodes.items) |hn| {
         try hit_out.append(hn);
     }
+}
+
+/// The fill shader reads a fill head's edges as the `half_width` instances right
+/// after it. Anything that reorders, filters or splices path instances must keep
+/// each group whole; this checks it (debug builds, after every bake).
+pub fn assertFillGroups(p: []const PathSegPrim) void {
+    var i: usize = 0;
+    while (i < p.len) : (i += 1) {
+        std.debug.assert(p[i].kind != PathSegPrim.kind_fill_edge); // orphan edge
+        if (p[i].kind == PathSegPrim.kind_fill) {
+            const n: usize = @intFromFloat(p[i].half_width);
+            std.debug.assert(i + n < p.len);
+            for (p[i + 1 ..][0..n]) |e| std.debug.assert(e.kind == PathSegPrim.kind_fill_edge);
+            i += n;
+        }
+    }
+}
+
+/// Longest prefix of `p` with at most `max` instances that does not split a
+/// fill head from its edges (the backend's cap when a frame exceeds the GPU's
+/// storage-buffer limit).
+pub fn pathPrefixWithin(p: []const PathSegPrim, max: usize) usize {
+    if (p.len <= max) return p.len;
+    var i: usize = 0;
+    var cut: usize = 0;
+    while (i < max) {
+        const n: usize = if (p[i].kind == PathSegPrim.kind_fill) @intFromFloat(p[i].half_width) else 0;
+        if (i + 1 + n > max) break;
+        i += 1 + n;
+        cut = i;
+    }
+    return cut;
+}
+
+test "pathPrefixWithin never splits a fill from its edges" {
+    const S = PathSegPrim{ .ax = 0, .ay = 0, .bx = 1, .by = 1, .half_width = 1 };
+    var f = S;
+    f.kind = PathSegPrim.kind_fill;
+    f.half_width = 2;
+    var e = S;
+    e.kind = PathSegPrim.kind_fill_edge;
+    const p = [_]PathSegPrim{ S, f, e, e, S };
+    assertFillGroups(&p);
+    try std.testing.expectEqual(@as(usize, 5), pathPrefixWithin(&p, 9));
+    try std.testing.expectEqual(@as(usize, 4), pathPrefixWithin(&p, 4));
+    try std.testing.expectEqual(@as(usize, 1), pathPrefixWithin(&p, 3));
+    try std.testing.expectEqual(@as(usize, 1), pathPrefixWithin(&p, 1));
 }
 
 /// Queues one path-pipeline instance; `seq` keeps the append order through the
@@ -1143,7 +1197,7 @@ test "Primitive baking" {
 
 /// Test helper: bakes a lone path node (the arrow: three vertices + close) with
 /// the given styles and returns its path instances (caller deinits).
-fn bakeArrowForTest(bg: ?props.PropValue, border_w: ?f32, clip_parent: bool) !std.array_list.Managed(PathSegPrim) {
+fn bakeArrowForTest(bg: ?props.PropValue, border_w: ?f32, clip_parent: bool, border_col: ?props.PropValue) !std.array_list.Managed(PathSegPrim) {
     var registry = reg.UIRegistry.init(std.testing.allocator);
     defer registry.deinit();
     var store = props.PropertyStore.init(std.testing.allocator);
@@ -1161,6 +1215,7 @@ fn bakeArrowForTest(bg: ?props.PropValue, border_w: ?f32, clip_parent: bool) !st
     }
     if (bg) |v| try store.setStyle(p, .background, v);
     if (border_w) |w| try store.setStyle(p, .border_width, .{ .dimension = .{ .value = w, .unit = .px } });
+    if (border_col) |c| try store.setStyle(p, .border_color, c);
     try store.setStyle(p, .opacity, .{ .number = 0.5 });
     var verts = [_]path_mod.PathVertex{
         .{ .x = 0, .y = 0 },
@@ -1188,7 +1243,7 @@ fn bakeArrowForTest(bg: ?props.PropValue, border_w: ?f32, clip_parent: bool) !st
 }
 
 test "Path fill: background fills (bbox head + its edges), no stroke without border_width" {
-    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, false);
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, false, null);
     defer paths.deinit();
     // 1 fill head + 3 edges (explicit close), no stroke segments.
     try std.testing.expectEqual(@as(usize, 4), paths.items.len);
@@ -1207,7 +1262,7 @@ test "Path fill: background fills (bbox head + its edges), no stroke without bor
 }
 
 test "Path fill + border_width: fill and edges first, stroke segments after (one batch)" {
-    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), 2, false);
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), 2, false, null);
     defer paths.deinit();
     try std.testing.expectEqual(@as(usize, 4 + 3), paths.items.len);
     try std.testing.expectEqual(PathSegPrim.kind_fill, paths.items[0].kind);
@@ -1223,24 +1278,37 @@ test "Path fill + border_width: fill and edges first, stroke segments after (one
 }
 
 test "Path stroke: unfilled path keeps the 1px default; border_width 0 draws nothing" {
-    var bare = try bakeArrowForTest(null, null, false);
+    var bare = try bakeArrowForTest(null, null, false, null);
     defer bare.deinit();
     try std.testing.expectEqual(@as(usize, 3), bare.items.len);
     for (bare.items) |s| {
         try std.testing.expectEqual(PathSegPrim.kind_stroke, s.kind);
         try std.testing.expectEqual(@as(f32, 0.5), s.half_width);
     }
-    var none = try bakeArrowForTest(null, 0, false);
+    var none = try bakeArrowForTest(null, 0, false, null);
     defer none.deinit();
     try std.testing.expectEqual(@as(usize, 0), none.items.len);
     // A transparent background is no fill: back to the default stroke.
-    var clear = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 0), null, false);
+    var clear = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 0), null, false, null);
     defer clear.deinit();
     try std.testing.expectEqual(@as(usize, 3), clear.items.len);
 }
 
+test "Path stroke rule: a visible border_color alone strokes 1px over the fill; a transparent one does not" {
+    const red = props.PropValue.rgbA(255, 0, 0, 1);
+    var colored = try bakeArrowForTest(red, null, false, props.PropValue.rgbA(0, 255, 0, 1));
+    defer colored.deinit();
+    try std.testing.expectEqual(@as(usize, 4 + 3), colored.items.len);
+    try std.testing.expectEqual(@as(f32, 0.5), colored.items[4].half_width);
+    try std.testing.expectEqual(@as(f32, 1), colored.items[4].color_g);
+
+    var invisible = try bakeArrowForTest(red, null, false, props.PropValue.rgbA(0, 255, 0, 0));
+    defer invisible.deinit();
+    try std.testing.expectEqual(@as(usize, 4), invisible.items.len);
+}
+
 test "Path fill carries the ancestor clip like the stroke does" {
-    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, true);
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, true, null);
     defer paths.deinit();
     const h = paths.items[0];
     try std.testing.expectEqual(@as(f32, 30), h.clip_rect_w);

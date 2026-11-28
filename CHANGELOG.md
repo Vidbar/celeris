@@ -14,18 +14,21 @@ listed here as well.
 No C-ABI change (fill uses the existing `background` style key).
 
 - **Path fill.** A `NodeType.path` with a `background` color is filled: non-zero
-  winding rule, every subpath implicitly closed for filling (as in SVG), antialiased
-  edge with the same ramp as the stroke. The fill paints under the stroke and follows
-  the node's `opacity`, ancestor clips and `zIndex`. An arrowhead is three vertices
-  with `close` on the last plus `b.backgroundOf`. Fill and stroke share one pipeline,
-  buffer and batch. Cost is bounding-box pixels × edges, sized for icons, arrows and
-  node-editor shapes.
-- **Path stroke default.** An explicit `border_width` decides the stroke, and
-  `border_width 0` now draws none (it used to draw a hairline). Without one, a filled
-  path has no stroke and an unfilled path keeps the 1px default, so existing unstyled
-  paths render as before.
+  winding rule (a hole is an inner contour wound the opposite way), every subpath
+  implicitly closed for filling (as in SVG). Edges are antialiased by exact area
+  coverage per device pixel, so slivers, tips and interior contours have no seams.
+  The fill paints under the stroke and follows the node's `opacity`, ancestor clips
+  and `zIndex`. An arrowhead is three vertices with `close` on the last plus
+  `b.backgroundOf`. Fill and stroke share one pipeline, buffer and batch. Cost is
+  bounding-box pixels × edges, sized for icons, arrows, markers and node-editor shapes.
+- **BREAKING (behavior): path stroke rule.** `border_width` set → that width, and
+  `border_width 0` now draws none (it used to draw a hairline). Otherwise a visible
+  `border_color` strokes 1px; otherwise a filled path has no stroke and an unfilled
+  one keeps the 1px black default, so existing unstyled paths render as before.
+- Path instances per frame are capped at WebGPU's minimum storage-binding size
+  (128 MiB) without splitting a fill from its edges; a frame past it logs a warning.
 - Headless backends gain `WgpuBackend.readPixels` (CPU copy of the last frame), used
-  by the new GPU pixel test for fills.
+  by the new GPU pixel tests for fills.
 
 ## 0.14.1 — 2026-11-27
 

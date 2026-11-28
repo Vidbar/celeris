@@ -4571,6 +4571,52 @@ test "Celeris_node_set_path: stride validation, copy, and clear" {
     try std.testing.expectEqual(@as(?[]const path_mod.PathVertex, null), engine.store.getPath(nid));
 }
 
+test "C-API path fill: the background key fills a path; border keys add the stroke" {
+    const config = CelerisConfig{ .is_headless = true };
+    const engine_id = celeris_create_engine(&config);
+    defer celeris_deinit(engine_id);
+    const engine = getEngine(engine_id) orelse return error.SkipZigTest;
+
+    const node = celeris_node_create(engine_id, 3); // path
+    try std.testing.expect(node >= 0);
+    const nid: u32 = @intCast(node);
+    var tri = [_]f32{
+        1,  1,  0, 0, 0, 0, 0, 0,
+        13, 7,  0, 0, 0, 0, 0, 0,
+        1,  13, 0, 0, 0, 0, 0, 1,
+    };
+    try std.testing.expectEqual(@as(i32, 0), celeris_node_set_path(engine_id, nid, &tri, 24));
+    try std.testing.expectEqual(@as(i32, 0), celeris_node_add_style(engine_id, nid, "background", "#ff0000"));
+
+    const R = struct {
+        fn bake(e: *EngineState) !std.array_list.Managed(renderer_mod.PathSegPrim) {
+            var prims = std.array_list.Managed(renderer_mod.RectPrimitive).init(std.testing.allocator);
+            defer prims.deinit();
+            var imgs = std.array_list.Managed(renderer_mod.ImagePrimitive).init(std.testing.allocator);
+            defer imgs.deinit();
+            var hits = std.array_list.Managed(renderer_mod.HitNode).init(std.testing.allocator);
+            defer hits.deinit();
+            var paths = std.array_list.Managed(renderer_mod.PathSegPrim).init(std.testing.allocator);
+            errdefer paths.deinit();
+            try renderer_mod.bakeRegistry(&e.registry, &e.store, &prims, &imgs, &paths, &hits, null, null, null, .pointer, std.testing.allocator, 1);
+            return paths;
+        }
+    };
+    // Background only: one fill head + 3 edges, no stroke.
+    var fill_only = try R.bake(engine);
+    defer fill_only.deinit();
+    try std.testing.expectEqual(@as(usize, 4), fill_only.items.len);
+    try std.testing.expectEqual(renderer_mod.PathSegPrim.kind_fill, fill_only.items[0].kind);
+
+    // Border keys add the stroke on top (after the fill).
+    try std.testing.expectEqual(@as(i32, 0), celeris_node_add_style(engine_id, nid, "border_width", "2"));
+    try std.testing.expectEqual(@as(i32, 0), celeris_node_add_style(engine_id, nid, "border_color", "#00ff00"));
+    var both = try R.bake(engine);
+    defer both.deinit();
+    try std.testing.expectEqual(@as(usize, 4 + 3), both.items.len);
+    try std.testing.expectEqual(renderer_mod.PathSegPrim.kind_stroke, both.items[6].kind);
+}
+
 // Pointer events carry Shift/Ctrl/Alt into node handlers.
 var mods_test_router: ?*fw_events.EventRouter = null;
 fn modsTestForward(ev: *const events_mod.CelerisEvent) callconv(.c) void {

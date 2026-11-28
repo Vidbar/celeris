@@ -285,9 +285,10 @@ int32_t celeris_node_set_text_content(int32_t engine_id, uint32_t node_id, const
  * line, else cubic. move!=0 starts a subpath; close!=0 shuts it. The engine
  * copies `verts`. float_count 0 clears. A `background` color fills the path
  * (non-zero winding, every subpath implicitly closed, antialiased edge); the
- * stroke uses border_color / border_width; opacity multiplies both. With no
- * border_width a filled path has no stroke and an unfilled one strokes 1px;
- * border_width 0 means no stroke. Returns -1 on bad id / stride mismatch / OOM. */
+ * stroke uses border_color / border_width; opacity multiplies both. Stroke:
+ * border_width set → that width (0 = none); else a visible border_color → 1px;
+ * else none if filled, 1px black if not. A hole is an inner contour wound the
+ * opposite way. Returns -1 on bad id / stride mismatch / OOM. */
 int32_t celeris_node_set_path(int32_t engine_id, uint32_t node_id, const float *verts, uint32_t float_count);
 uint32_t celeris_path_vertex_stride(void);
 /* Any out-pointer may be NULL. */
