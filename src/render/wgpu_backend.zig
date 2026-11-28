@@ -61,6 +61,7 @@ fn profNowNs() i64 {
 }
 const wgpu = @import("c_wgpu");
 const renderer_mod = @import("renderer.zig");
+const path_mod = @import("../core/path.zig");
 const text = @import("text.zig");
 const text_deco = @import("text_decoration.zig");
 const reg = @import("../core/registry.zig");
@@ -354,7 +355,11 @@ const WGSL_IMAGE = WGSL_CLIP ++
 
 // Path pipeline. One instance per flattened stroke segment; the fragment
 // stage evaluates a capsule SDF (segment inflated by `half_width`, round ends →
-// round caps and joins fall out for free). Field order of `PathInstance` MUST
+// round caps and joins fall out for free). A fill instance (`kind` 1) covers
+// the path's bbox and walks the `kind` 2 edge instances right after it in the
+// same buffer: non-zero winding for inside/outside, distance to the nearest
+// edge for antialiasing. Cost is bbox pixels × edges — sized for icons, arrows
+// and node-editor shapes, not full-screen vector art. Field order of `PathInstance` MUST
 // match `renderer.PathSegPrim` — the bytes are uploaded straight in.
 const WGSL_PATH = WGSL_CLIP ++
     \\struct PathInstance {
@@ -362,7 +367,7 @@ const WGSL_PATH = WGSL_CLIP ++
     \\    half_width: f32,
     \\    cr: f32, cg: f32, cb: f32, ca: f32,
     \\    clip_x: f32, clip_y: f32, clip_w: f32, clip_h: f32,
-    \\    z_index: f32, clip_id: f32, _p1: f32,
+    \\    z_index: f32, clip_id: f32, kind: f32,
     \\}
     \\@group(0) @binding(0) var<storage, read> insts: array<PathInstance>;
     \\struct U { vp_w: f32, vp_h: f32, _a: f32, _b: f32 }
@@ -374,9 +379,13 @@ const WGSL_PATH = WGSL_CLIP ++
     \\}
     \\@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     \\    let it = insts[ii];
-    \\    let pad = it.half_width + 1.5;
+    \\    // fill: a/b are its bbox and half_width its edge count; pad by AA only.
+    \\    var pad = it.half_width + 1.5;
+    \\    if (it.kind > 0.5) { pad = 1.5; }
     \\    let lo = vec2(min(it.ax, it.bx) - pad, min(it.ay, it.by) - pad);
-    \\    let hi = vec2(max(it.ax, it.bx) + pad, max(it.ay, it.by) + pad);
+    \\    var hi = vec2(max(it.ax, it.bx) + pad, max(it.ay, it.by) + pad);
+    \\    // fill_edge: data for the fill before it; collapse to a zero-area quad.
+    \\    if (it.kind > 1.5) { hi = lo; }
     \\    var c: vec2<f32>;
     \\    switch (vi) {
     \\        case 0u: { c = vec2(lo.x, lo.y); }
@@ -404,7 +413,30 @@ const WGSL_PATH = WGSL_CLIP ++
     \\    let it = insts[in.idx];
     \\    if (in.px.x < it.clip_x || in.px.y < it.clip_y ||
     \\        in.px.x > it.clip_x + it.clip_w || in.px.y > it.clip_y + it.clip_h) { discard; }
-    \\    let d = sd_seg(in.px, vec2(it.ax, it.ay), vec2(it.bx, it.by)) - it.half_width;
+    \\    var d: f32;
+    \\    if (it.kind > 0.5) {
+    \\        // Fill: non-zero winding number over the edges that follow this
+    \\        // instance, signed distance to the nearest edge for the AA ramp.
+    \\        let n = u32(it.half_width);
+    \\        let p = in.px;
+    \\        var w: i32 = 0;
+    \\        var dmin: f32 = 1e9;
+    \\        for (var k: u32 = 1u; k <= n; k = k + 1u) {
+    \\            let e = insts[in.idx + k];
+    \\            let a = vec2(e.ax, e.ay);
+    \\            let b = vec2(e.bx, e.by);
+    \\            dmin = min(dmin, sd_seg(p, a, b));
+    \\            let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+    \\            if (a.y <= p.y) {
+    \\                if (b.y > p.y && side > 0.0) { w = w + 1; }
+    \\            } else {
+    \\                if (b.y <= p.y && side < 0.0) { w = w - 1; }
+    \\            }
+    \\        }
+    \\        d = select(dmin, -dmin, w != 0);
+    \\    } else {
+    \\        d = sd_seg(in.px, vec2(it.ax, it.ay), vec2(it.bx, it.by)) - it.half_width;
+    \\    }
     \\    let a = it.ca * (1.0 - smoothstep(-0.7, 0.7, d)) * clip_cov(it.clip_id, in.px);
     \\    if (a < 0.002) { discard; }
     \\    return vec4(it.cr, it.cg, it.cb, a);
@@ -1953,6 +1985,59 @@ pub const WgpuBackend = struct {
         }
         if (P) self.prof_present_ns = profNowNs() - mark;
     }
+
+    /// Headless only: copies the last rendered frame back to the CPU as tightly
+    /// packed BGRA8 rows (`physical width × height × 4`, caller frees). Blocks on
+    /// the GPU. For pixel tests; a windowed backend returns `error.NotHeadless`.
+    pub fn readPixels(self: *WgpuBackend, allocator: std.mem.Allocator) ![]u8 {
+        if (!self.is_headless) return error.NotHeadless;
+        const pw: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(self.width)) * self.scale));
+        const ph: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(self.height)) * self.scale));
+        const row: u32 = pw * 4;
+        const padded: u32 = (row + 255) / 256 * 256; // copy rows must be 256-aligned
+        const size: u64 = @as(u64, padded) * ph;
+        const buf = wgpu.wgpuDeviceCreateBuffer(self.device, &.{
+            .nextInChain = null,
+            .label = "readPixels",
+            .usage = wgpu.WGPUBufferUsage_CopyDst | wgpu.WGPUBufferUsage_MapRead,
+            .size = size,
+            .mappedAtCreation = 0,
+        });
+        defer wgpu.wgpuBufferRelease(buf);
+        const enc = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &.{ .nextInChain = null, .label = null });
+        wgpu.wgpuCommandEncoderCopyTextureToBuffer(enc, &.{
+            .nextInChain = null,
+            .texture = self.render_target,
+            .mipLevel = 0,
+            .origin = .{ .x = 0, .y = 0, .z = 0 },
+            .aspect = wgpu.WGPUTextureAspect_All,
+        }, &.{
+            .nextInChain = null,
+            .layout = .{ .nextInChain = null, .offset = 0, .bytesPerRow = padded, .rowsPerImage = ph },
+            .buffer = buf,
+        }, &.{ .width = pw, .height = ph, .depthOrArrayLayers = 1 });
+        const cmd = wgpu.wgpuCommandEncoderFinish(enc, &.{ .nextInChain = null, .label = null });
+        wgpu.wgpuCommandEncoderRelease(enc);
+        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd);
+        wgpu.wgpuCommandBufferRelease(cmd);
+
+        const Map = struct {
+            fn cb(status: wgpu.WGPUBufferMapAsyncStatus, ud: ?*anyopaque) callconv(.c) void {
+                const st: *i32 = @ptrCast(@alignCast(ud.?));
+                st.* = if (status == wgpu.WGPUBufferMapAsyncStatus_Success) 1 else -1;
+            }
+        };
+        var state: i32 = 0;
+        wgpu.wgpuBufferMapAsync(buf, wgpu.WGPUMapMode_Read, 0, @intCast(size), Map.cb, &state);
+        var spins: usize = 0;
+        while (state == 0 and spins < 1000) : (spins += 1) _ = wgpu.wgpuDevicePoll(self.device, 1, null);
+        if (state != 1) return error.MapFailed;
+        defer wgpu.wgpuBufferUnmap(buf);
+        const src: [*]const u8 = @ptrCast(wgpu.wgpuBufferGetConstMappedRange(buf, 0, @intCast(size)) orelse return error.MapFailed);
+        const out = try allocator.alloc(u8, @as(usize, row) * ph);
+        for (0..ph) |y| @memcpy(out[y * row ..][0..row], src[y * padded ..][0..row]);
+        return out;
+    }
 };
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2048,6 +2133,81 @@ fn loadTestFontForBackend(allocator: std.mem.Allocator) ![]u8 {
         if (std.Io.Dir.cwd().readFileAlloc(io, p, allocator, .unlimited)) |data| return data else |_| {}
     }
     return error.SkipZigTest;
+}
+
+test "GPU: path fill paints non-zero inside, nothing outside, an antialiased edge, and sits under its stroke" {
+    const ttf = try loadTestFontForBackend(std.testing.allocator);
+    defer std.testing.allocator.free(ttf);
+    var atlas = try text.FontAtlas.init(std.testing.allocator, ttf, 16.0);
+    defer atlas.deinit();
+    const W = 128;
+    const H = 100;
+    var be = WgpuBackend.init(std.testing.allocator, null, W, H, 1.0, true, &atlas) catch return error.SkipZigTest;
+    defer be.deinit();
+
+    var registry = reg.UIRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var store = props.PropertyStore.init(std.testing.allocator);
+    defer store.deinit();
+    store.setRegistry(&registry);
+    const root = try registry.createNode(.box);
+    const arrow = try registry.createNode(.path);
+    const rings = try registry.createNode(.path);
+    registry.appendChild(root, arrow);
+    registry.appendChild(root, rings);
+    for ([_]reg.NodeId{ root, arrow, rings }) |id| try store.registerNode(id);
+    try store.setStyle(root, .background, props.PropValue.rgbA(255, 255, 255, 1));
+    // Arrow: three vertices + close, red fill, no border_width → no stroke.
+    try store.setStyle(arrow, .background, props.PropValue.rgbA(255, 0, 0, 1));
+    var av = [_]path_mod.PathVertex{ .{ .x = 0, .y = 0 }, .{ .x = 60, .y = 30 }, .{ .x = 0, .y = 60, .close = 1 } };
+    try store.setPath(arrow, &av);
+    // Two nested squares wound the SAME way: non-zero fills the middle (even-odd
+    // would punch a hole). Green fill under a 4px blue stroke.
+    try store.setStyle(rings, .background, props.PropValue.rgbA(0, 255, 0, 1));
+    try store.setStyle(rings, .border_color, props.PropValue.rgbA(0, 0, 255, 1));
+    try store.setStyle(rings, .border_width, .{ .dimension = .{ .value = 4, .unit = .px } });
+    var rv = [_]path_mod.PathVertex{
+        .{ .x = 0, .y = 0 },              .{ .x = 40, .y = 0 },  .{ .x = 40, .y = 40 }, .{ .x = 0, .y = 40, .close = 1 },
+        .{ .x = 10, .y = 10, .move = 1 }, .{ .x = 30, .y = 10 }, .{ .x = 30, .y = 30 }, .{ .x = 10, .y = 30, .close = 1 },
+    };
+    try store.setPath(rings, &rv);
+    registry.getNode(root).?.geometry = .{ .x = 0, .y = 0, .width = W, .height = H };
+    registry.getNode(arrow).?.geometry = .{ .x = 10, .y = 20, .width = 60, .height = 60 };
+    registry.getNode(rings).?.geometry = .{ .x = 80, .y = 30, .width = 40, .height = 40 };
+
+    var prims = std.array_list.Managed(renderer_mod.RectPrimitive).init(std.testing.allocator);
+    defer prims.deinit();
+    var images = std.array_list.Managed(renderer_mod.ImagePrimitive).init(std.testing.allocator);
+    defer images.deinit();
+    var paths = std.array_list.Managed(renderer_mod.PathSegPrim).init(std.testing.allocator);
+    defer paths.deinit();
+    var hits = std.array_list.Managed(renderer_mod.HitNode).init(std.testing.allocator);
+    defer hits.deinit();
+    var clips = renderer_mod.ClipTable.init(std.testing.allocator);
+    defer clips.deinit();
+    var orders = renderer_mod.PaintOrders.init(std.testing.allocator);
+    defer orders.deinit();
+    try renderer_mod.bakeRegistryOrdered(&registry, &store, &prims, &images, &paths, &hits, &clips, null, null, .pointer, std.testing.allocator, 1, &orders);
+    try be.renderFrame(&registry, &store, prims.items, orders.rects.items, images.items, paths.items, orders.paths.items, clips.items);
+
+    const px = try be.readPixels(std.testing.allocator);
+    defer std.testing.allocator.free(px);
+    const at = struct {
+        fn f(buf: []const u8, x: usize, y: usize) [3]u8 {
+            const i = (y * W + x) * 4; // BGRA
+            return .{ buf[i + 2], buf[i + 1], buf[i] };
+        }
+    }.f;
+    // Arrow interior → red; right of its tip → white background.
+    try std.testing.expectEqual([3]u8{ 255, 0, 0 }, at(px, 25, 50));
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, at(px, 75, 50));
+    // A pixel straddling the slanted edge is a blend, neither pure color.
+    const edge = at(px, 50, 40); // edge y = 20 + 0.5·(x−10) → 40 at x=50
+    try std.testing.expect(edge[0] == 255 and edge[1] > 20 and edge[1] < 235);
+    // Non-zero: the inner square's middle is filled, not a hole.
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, at(px, 100, 50));
+    // The stroke paints over the fill along the outer square's edge.
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, at(px, 80, 50));
 }
 
 test "BUG: a second engine's init must not steal the shared wgpu instance/adapter/device from the first" {

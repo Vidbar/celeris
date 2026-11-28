@@ -144,6 +144,18 @@ fn flattenCubic(
 /// segment; cubics are adaptively subdivided to `tolerance` px (`<= 0` → the
 /// default). An empty or single-vertex path yields an empty slice.
 pub fn flatten(verts: []const PathVertex, tolerance: f32, gpa: std.mem.Allocator) ![]PathSegment {
+    return flattenImpl(verts, tolerance, gpa, false);
+}
+
+/// `flatten` for FILLING: every subpath is implicitly closed with a straight
+/// edge from its last point back to its move point, as SVG and Canvas do. The
+/// fill's winding number only means something over closed contours; an explicit
+/// `close` and an implicit one yield the same edge list.
+pub fn flattenFill(verts: []const PathVertex, tolerance: f32, gpa: std.mem.Allocator) ![]PathSegment {
+    return flattenImpl(verts, tolerance, gpa, true);
+}
+
+fn flattenImpl(verts: []const PathVertex, tolerance: f32, gpa: std.mem.Allocator, close_all: bool) ![]PathSegment {
     var out = SegList.init(gpa);
     errdefer out.deinit();
     if (verts.len < 2) return out.toOwnedSlice();
@@ -158,6 +170,9 @@ pub fn flatten(verts: []const PathVertex, tolerance: f32, gpa: std.mem.Allocator
 
     for (verts[1..]) |v| {
         if (v.move != 0) {
+            if (close_all and !approxEq(cur_x, cur_y, sub_x, sub_y)) {
+                try out.append(.{ .ax = cur_x, .ay = cur_y, .bx = sub_x, .by = sub_y });
+            }
             cur_x = v.x;
             cur_y = v.y;
             sub_x = v.x;
@@ -178,6 +193,9 @@ pub fn flatten(verts: []const PathVertex, tolerance: f32, gpa: std.mem.Allocator
             cur_x = sub_x;
             cur_y = sub_y;
         }
+    }
+    if (close_all and !approxEq(cur_x, cur_y, sub_x, sub_y)) {
+        try out.append(.{ .ax = cur_x, .ay = cur_y, .bx = sub_x, .by = sub_y });
     }
     return out.toOwnedSlice();
 }
@@ -285,6 +303,30 @@ test "flatten: move starts a new subpath (no connecting segment), close returns 
     try testing.expectEqual(@as(f32, 0), segs[2].bx); // close segment lands on subpath start
     try testing.expectEqual(@as(f32, 0), segs[2].by);
     try testing.expectEqual(@as(f32, 50), segs[3].ax); // new subpath, not chained
+}
+
+test "flattenFill: open subpaths are closed implicitly; explicit close adds nothing extra" {
+    const verts = [_]PathVertex{
+        .{ .x = 0, .y = 0 },
+        .{ .x = 10, .y = 0 },
+        .{ .x = 10, .y = 10 }, // open: implicit (10,10)->(0,0)
+        .{ .x = 50, .y = 50, .move = 1 },
+        .{ .x = 60, .y = 50 },
+        .{ .x = 60, .y = 60, .close = 1 }, // explicit close
+    };
+    const segs = try flattenFill(&verts, 0, testing.allocator);
+    defer testing.allocator.free(segs);
+    try testing.expectEqual(@as(usize, 6), segs.len);
+    try testing.expectEqual(@as(f32, 10), segs[2].ax);
+    try testing.expectEqual(@as(f32, 0), segs[2].bx);
+    try testing.expectEqual(@as(f32, 0), segs[2].by);
+    try testing.expectEqual(@as(f32, 50), segs[5].bx);
+    try testing.expectEqual(@as(f32, 50), segs[5].by);
+
+    // The stroke flatten of the same path keeps the first subpath open.
+    const stroke = try flatten(&verts, 0, testing.allocator);
+    defer testing.allocator.free(stroke);
+    try testing.expectEqual(@as(usize, 5), stroke.len);
 }
 
 test "flatten: fewer than two vertices produces nothing" {

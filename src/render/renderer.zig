@@ -111,12 +111,27 @@ pub const PaintOrders = struct {
     }
 };
 
-/// One flattened stroke segment of a `NodeType.path` node, ready for the GPU.
-/// The backend draws it as a capsule (segment inflated by `half_width`, round
-/// ends) via an SDF fragment shader. `extern` + all-`f32`: uploaded byte-for-
-/// byte into the path pipeline's instance storage buffer. Field order must
-/// match the WGSL `PathInstance` struct.
+/// One instance of the path pipeline, ready for the GPU. `extern` + all-`f32`:
+/// uploaded byte-for-byte into the path pipeline's instance storage buffer.
+/// Field order must match the WGSL `PathInstance` struct.
+///
+/// `kind` selects what the instance is:
+///   * `stroke` — one flattened stroke segment `a→b`, drawn as a capsule
+///     (segment inflated by `half_width`, round ends) via an SDF.
+///   * `fill`   — a fill of the whole path: `a`/`b` are its bounding box
+///     (min / max corner) and `half_width` holds the number of `fill_edge`
+///     instances that IMMEDIATELY follow it. The fragment stage walks those
+///     edges for the non-zero winding number and the distance to the nearest
+///     edge (the antialiased boundary). Color / clip / z are the fill's.
+///   * `fill_edge` — one edge of the preceding fill. Drawn as nothing (the
+///     vertex stage collapses it); it is only data the fill reads.
+/// Fill and its edges ride in the same buffer and the same draw call as the
+/// strokes, so a filled + stroked node is one batch, not two.
 pub const PathSegPrim = extern struct {
+    pub const kind_stroke: f32 = 0;
+    pub const kind_fill: f32 = 1;
+    pub const kind_fill_edge: f32 = 2;
+
     ax: f32,
     ay: f32,
     bx: f32,
@@ -133,7 +148,7 @@ pub const PathSegPrim = extern struct {
     z_index: f32 = 0.0,
     /// Index into the per-frame rounded-clip table; 0 = none.
     clip_id: f32 = 0.0,
-    _pad1: f32 = 0.0,
+    kind: f32 = kind_stroke,
 };
 
 const props = @import("../core/properties.zig");
@@ -421,6 +436,10 @@ pub const SortablePath = struct {
     prim: PathSegPrim,
     z_index: f32,
     draw_order: u32,
+    /// Append index: the sort's last tie-breaker. A node's fill, its edges and
+    /// its stroke segments share (z, draw_order); `std.mem.sort` is not stable,
+    /// and a fill must stay directly ahead of its edges (and under its stroke).
+    seq: u32 = 0,
 };
 
 const BakeContext = struct {
@@ -626,26 +645,80 @@ fn bakeNodeRecursive(
         },
         .path => {
             if (ctx.store.getPath(node_id)) |verts| {
-                const segs = path_mod.flatten(verts, 0, ctx.allocator) catch &[_]path_mod.PathSegment{};
-                defer if (segs.len > 0) ctx.allocator.free(segs);
-
-                // Stroke style reuses existing keys: border_color / border_width /
-                // opacity. Defaults: 1px, opaque black (visible without styling).
-                var col = props.PropValue{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 1 } };
-                if (ctx.store.getStyle(node_id, .border_color)) |bc| col = bc;
-                var stroke_w: f32 = 1.0;
-                if (ctx.store.getStyle(node_id, .border_width)) |bw| {
-                    if (bw == .dimension) stroke_w = bw.dimension.value;
-                }
+                // Style reuses the box keys: `background` fills, `border_color` /
+                // `border_width` stroke, `opacity` multiplies both (per primitive,
+                // not as a group: a translucent stroke shows the fill through it).
                 var op: f32 = 1.0;
                 if (ctx.store.getStyle(node_id, .opacity)) |o| {
                     if (o == .number) op = o.number;
                 }
-                const half = @max(stroke_w, 0.01) * 0.5;
+                var fill_col: ?@FieldType(props.PropValue, "color") = null;
+                if (ctx.store.getStyle(node_id, .background)) |bg| {
+                    if (bg == .color and bg.color.a > 0) fill_col = bg.color;
+                }
+                // Stroke: an explicit `border_width` decides (`<= 0` → none).
+                // Without one, a filled path has no stroke and an unfilled path
+                // keeps the 1px default, so a bare path is never invisible.
+                var stroke_w: f32 = if (fill_col == null) 1.0 else 0.0;
+                if (ctx.store.getStyle(node_id, .border_width)) |bw| {
+                    if (bw == .dimension) stroke_w = bw.dimension.value;
+                }
 
-                for (segs) |s| {
-                    try ctx.sortable_paths.append(.{
-                        .prim = .{
+                if (fill_col) |fc| {
+                    const edges = path_mod.flattenFill(verts, 0, ctx.allocator) catch &[_]path_mod.PathSegment{};
+                    defer if (edges.len > 0) ctx.allocator.free(edges);
+                    if (edges.len >= 2) {
+                        var lo_x: f32 = std.math.inf(f32);
+                        var lo_y: f32 = std.math.inf(f32);
+                        var hi_x: f32 = -std.math.inf(f32);
+                        var hi_y: f32 = -std.math.inf(f32);
+                        for (edges) |e| {
+                            lo_x = @min(lo_x, @min(e.ax, e.bx));
+                            lo_y = @min(lo_y, @min(e.ay, e.by));
+                            hi_x = @max(hi_x, @max(e.ax, e.bx));
+                            hi_y = @max(hi_y, @max(e.ay, e.by));
+                        }
+                        var head = PathSegPrim{
+                            .ax = g.x + lo_x,
+                            .ay = g.y + lo_y,
+                            .bx = g.x + hi_x,
+                            .by = g.y + hi_y,
+                            .half_width = @floatFromInt(edges.len),
+                            .color_r = fc.r,
+                            .color_g = fc.g,
+                            .color_b = fc.b,
+                            .color_a = fc.a * op,
+                            .clip_rect_x = current_clip.x,
+                            .clip_rect_y = current_clip.y,
+                            .clip_rect_w = current_clip.w,
+                            .clip_rect_h = current_clip.h,
+                            .clip_id = clip_id,
+                            .z_index = z_val,
+                            .kind = PathSegPrim.kind_fill,
+                        };
+                        try appendPath(ctx, head, z_val, content_order);
+                        for (edges) |e| {
+                            head.ax = g.x + e.ax;
+                            head.ay = g.y + e.ay;
+                            head.bx = g.x + e.bx;
+                            head.by = g.y + e.by;
+                            head.half_width = 0;
+                            head.kind = PathSegPrim.kind_fill_edge;
+                            try appendPath(ctx, head, z_val, content_order);
+                        }
+                    }
+                }
+
+                if (stroke_w > 0) {
+                    const segs = path_mod.flatten(verts, 0, ctx.allocator) catch &[_]path_mod.PathSegment{};
+                    defer if (segs.len > 0) ctx.allocator.free(segs);
+
+                    var col = props.PropValue{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 1 } };
+                    if (ctx.store.getStyle(node_id, .border_color)) |bc| col = bc;
+                    const half = stroke_w * 0.5;
+
+                    for (segs) |s| {
+                        try appendPath(ctx, .{
                             .ax = g.x + s.ax,
                             .ay = g.y + s.ay,
                             .bx = g.x + s.bx,
@@ -661,10 +734,8 @@ fn bakeNodeRecursive(
                             .clip_rect_h = current_clip.h,
                             .clip_id = clip_id,
                             .z_index = z_val,
-                        },
-                        .z_index = z_val,
-                        .draw_order = content_order,
-                    });
+                        }, z_val, content_order);
+                    }
                 }
             }
         },
@@ -997,10 +1068,18 @@ pub fn bakeRegistryOrdered(
     }
 }
 
+/// Queues one path-pipeline instance; `seq` keeps the append order through the
+/// (unstable) sort for instances that share z and paint order.
+fn appendPath(ctx: BakeContext, p: PathSegPrim, z: f32, order: u32) !void {
+    const seq: u32 = @intCast(ctx.sortable_paths.items.len);
+    try ctx.sortable_paths.append(.{ .prim = p, .z_index = z, .draw_order = order, .seq = seq });
+}
+
 fn sortPathsAscending(context: void, a: SortablePath, b: SortablePath) bool {
     _ = context;
     if (a.z_index != b.z_index) return a.z_index < b.z_index;
-    return a.draw_order < b.draw_order;
+    if (a.draw_order != b.draw_order) return a.draw_order < b.draw_order;
+    return a.seq < b.seq;
 }
 
 fn sortRectsAscending(context: void, a: SortableRect, b: SortableRect) bool {
@@ -1060,6 +1139,112 @@ test "Primitive baking" {
 
     try std.testing.expectEqual(@as(usize, 2), prims.items.len);
     try std.testing.expectEqual(@as(f32, 6.0), prims.items[1].border_radius); // second box has border-radius
+}
+
+/// Test helper: bakes a lone path node (the arrow: three vertices + close) with
+/// the given styles and returns its path instances (caller deinits).
+fn bakeArrowForTest(bg: ?props.PropValue, border_w: ?f32, clip_parent: bool) !std.array_list.Managed(PathSegPrim) {
+    var registry = reg.UIRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var store = props.PropertyStore.init(std.testing.allocator);
+    defer store.deinit();
+    store.setRegistry(&registry);
+    const root = try registry.createNode(.box);
+    const p = try registry.createNode(.path);
+    registry.appendChild(root, p);
+    try store.registerNode(root);
+    try store.registerNode(p);
+    if (clip_parent) {
+        try store.setLayout(root, .width, .{ .dimension = .{ .value = 30, .unit = .px } });
+        try store.setLayout(root, .height, .{ .dimension = .{ .value = 30, .unit = .px } });
+        try store.setModifier(root, .overflow_hidden, .{ .number = 1 });
+    }
+    if (bg) |v| try store.setStyle(p, .background, v);
+    if (border_w) |w| try store.setStyle(p, .border_width, .{ .dimension = .{ .value = w, .unit = .px } });
+    try store.setStyle(p, .opacity, .{ .number = 0.5 });
+    var verts = [_]path_mod.PathVertex{
+        .{ .x = 0, .y = 0 },
+        .{ .x = 40, .y = 20 },
+        .{ .x = 0, .y = 40, .close = 1 },
+    };
+    try store.setPath(p, &verts);
+    var engine = layout.LayoutEngine.init(&registry, &store, null);
+    engine.solve(root, 0, 0, 800, 600);
+    registry.getNode(p).?.geometry.x = 10;
+    registry.getNode(p).?.geometry.y = 5;
+
+    var prims = std.array_list.Managed(RectPrimitive).init(std.testing.allocator);
+    defer prims.deinit();
+    var images = std.array_list.Managed(ImagePrimitive).init(std.testing.allocator);
+    defer images.deinit();
+    var hits = std.array_list.Managed(HitNode).init(std.testing.allocator);
+    defer hits.deinit();
+    var paths = std.array_list.Managed(PathSegPrim).init(std.testing.allocator);
+    errdefer paths.deinit();
+    try bakeRegistry(&registry, &store, &prims, &images, &paths, &hits, null, null, null, .pointer, std.testing.allocator, 1);
+    // A path never emits a rect body, filled or not.
+    try std.testing.expectEqual(@as(usize, 0), prims.items.len);
+    return paths;
+}
+
+test "Path fill: background fills (bbox head + its edges), no stroke without border_width" {
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, false);
+    defer paths.deinit();
+    // 1 fill head + 3 edges (explicit close), no stroke segments.
+    try std.testing.expectEqual(@as(usize, 4), paths.items.len);
+    const h = paths.items[0];
+    try std.testing.expectEqual(PathSegPrim.kind_fill, h.kind);
+    try std.testing.expectEqual(@as(f32, 3), h.half_width);
+    try std.testing.expectEqual(@as(f32, 10), h.ax); // bbox min, offset by geometry
+    try std.testing.expectEqual(@as(f32, 5), h.ay);
+    try std.testing.expectEqual(@as(f32, 50), h.bx);
+    try std.testing.expectEqual(@as(f32, 45), h.by);
+    try std.testing.expectEqual(@as(f32, 0.5), h.color_a); // opacity applies
+    for (paths.items[1..]) |e| try std.testing.expectEqual(PathSegPrim.kind_fill_edge, e.kind);
+    // Last edge is the close: back to (10,5).
+    try std.testing.expectEqual(@as(f32, 10), paths.items[3].bx);
+    try std.testing.expectEqual(@as(f32, 5), paths.items[3].by);
+}
+
+test "Path fill + border_width: fill and edges first, stroke segments after (one batch)" {
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), 2, false);
+    defer paths.deinit();
+    try std.testing.expectEqual(@as(usize, 4 + 3), paths.items.len);
+    try std.testing.expectEqual(PathSegPrim.kind_fill, paths.items[0].kind);
+    for (paths.items[1..4]) |e| try std.testing.expectEqual(PathSegPrim.kind_fill_edge, e.kind);
+    for (paths.items[4..]) |s| {
+        try std.testing.expectEqual(PathSegPrim.kind_stroke, s.kind);
+        try std.testing.expectEqual(@as(f32, 1), s.half_width);
+    }
+    var runs = std.array_list.Managed(PaintRun).init(std.testing.allocator);
+    defer runs.deinit();
+    try planPaintRuns(&.{}, &.{}, &.{}, paths.items, &.{}, &.{}, &runs);
+    try std.testing.expectEqual(@as(usize, 1), runs.items.len);
+}
+
+test "Path stroke: unfilled path keeps the 1px default; border_width 0 draws nothing" {
+    var bare = try bakeArrowForTest(null, null, false);
+    defer bare.deinit();
+    try std.testing.expectEqual(@as(usize, 3), bare.items.len);
+    for (bare.items) |s| {
+        try std.testing.expectEqual(PathSegPrim.kind_stroke, s.kind);
+        try std.testing.expectEqual(@as(f32, 0.5), s.half_width);
+    }
+    var none = try bakeArrowForTest(null, 0, false);
+    defer none.deinit();
+    try std.testing.expectEqual(@as(usize, 0), none.items.len);
+    // A transparent background is no fill: back to the default stroke.
+    var clear = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 0), null, false);
+    defer clear.deinit();
+    try std.testing.expectEqual(@as(usize, 3), clear.items.len);
+}
+
+test "Path fill carries the ancestor clip like the stroke does" {
+    var paths = try bakeArrowForTest(props.PropValue.rgbA(255, 0, 0, 1), null, true);
+    defer paths.deinit();
+    const h = paths.items[0];
+    try std.testing.expectEqual(@as(f32, 30), h.clip_rect_w);
+    try std.testing.expectEqual(@as(f32, 30), h.clip_rect_h);
 }
 
 test "A path node emits stroke segments at its z, styled, offset by geometry; no rect body" {

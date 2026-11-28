@@ -380,10 +380,12 @@ Large follow-ups needing dedicated design, real hardware, or OS services to veri
   and is clipped; there is no API to composite an app-owned GPU texture yet. When
   one is added, it should be drawn as a textured quad through the same `clip_cov`
   (the image pipeline's path), not overpainted afterwards.
-- **Stroke path fill / joins-caps enum / dashes / per-path opacity** — `NodeType.path`
-  ships stroke-only, opaque, round caps+joins (from the capsule SDF), reusing
-  `border_color`/`border_width`/`opacity`. Each of the four is a real cost, not a
-  taboo: fill needs a tessellator and has no consumer yet; a joins/caps enum
+- **Path joins-caps enum / dashes / per-path opacity / big fills** — `NodeType.path`
+  strokes with round caps+joins (capsule SDF) and fills with non-zero winding
+  evaluated per pixel over the path's edges (a `kind` flag in the same instance
+  buffer, so fill + stroke are one batch). Fill cost is bbox pixels × edges; if
+  large vector art shows up, bin edges into horizontal bands per fill. Each of
+  the rest is a real cost, not a taboo: a joins/caps enum
   waits for a control that needs miter (same gate as the tri-state); per-path
   opacity needs an offscreen coverage pass (overlapping capsules double-blend at
   joints otherwise); dashes are a fast-follow once AA is proven on hardware.

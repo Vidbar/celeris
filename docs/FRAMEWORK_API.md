@@ -1572,15 +1572,25 @@ Underneath the widgets and bindings, `UIBuilder` (`ctx.builder`, aka `b`) provid
 - `const id = try b.openNode(.box)` — the general form behind `openBox` (also `.text`,
   `.image`, `.path`); `openNodeKeyed(type, key)` adds a reconciliation key so the node
   keeps its identity when siblings are reordered or inserted.
-- `const p = try b.path(verts)` — add a stroked vector-path node (`verts: []const fw.PathVertex`).
+- `const p = try b.path(verts)` — add a vector-path node (stroke and/or fill) (`verts: []const fw.PathVertex`).
   Self-closing. Each `PathVertex` is `{ x, y, c1x, c1y, c2x, c2y, move, close }`:
   `c1 == previous point` and `c2 == (x, y)` (or all four zero) → straight line,
   otherwise a cubic Bézier; `move != 0` starts a subpath, `close != 0` shuts it.
-  Style the returned id with `b.borderColor` / `b.borderWidth` (stroke) and
-  `b.opacity`. The node's intrinsic size is the vertex bounding box; author paths
-  in local coords starting near the origin. **v1 is stroke-only, opaque, round
-  caps/joins** — no fill, dashes, miter joins, or translucent strokes (see
-  ARCHITECTURE.md's deferred list). C-ABI: `celeris_node_create(e, 3)` +
+  Style the returned id with `b.background` / `b.backgroundOf` (fill),
+  `b.borderColor` / `b.borderWidth` (stroke) and `b.opacity` (multiplies both).
+  **Fill** uses the **non-zero** winding rule with an antialiased edge; every
+  subpath is implicitly closed for filling (as in SVG), so `close` only matters
+  for the stroke. **Stroke:** an explicit `borderWidth` decides (`0` = none);
+  without one, a filled path has no stroke and an unfilled path strokes 1px, so
+  a bare path is never invisible. Fill paints under the stroke and both respect
+  `zIndex` and ancestor clips. An arrowhead is three vertices with `close` on the
+  last plus `backgroundOf`. Opacity is per primitive, not per group: a
+  translucent stroke shows the fill through it and darkens at its own joints.
+  Fill cost is bounding-box pixels × edges: fine for icons, arrows and
+  node-editor shapes, not for full-screen vector art. Round caps/joins only; no
+  dashes or miter joins (see ARCHITECTURE.md's deferred list).
+  The node's intrinsic size is the vertex bounding box; author paths in local
+  coords starting near the origin. C-ABI: `celeris_node_create(e, 3)` +
   `celeris_node_set_path`.
 
 **Layout & Flexbox:**

@@ -3,7 +3,10 @@
 //! Draws five shapes that exercise every path feature — a straight
 //! diagonal, a single cubic, an elbow (two lines), a ~15-segment flattened
 //! "connection" bézier, and a closed triangle — each at three scales, plus one
-//! translucent stroke to eyeball the (known) opaque-only limitation.
+//! translucent stroke to eyeball the (known) opaque-only limitation, and a
+//! row of FILLED shapes: an arrowhead (three vertices + close, fill only), the
+//! same arrow filled + stroked, and a ring of two same-direction squares
+//! (non-zero winding fills the middle).
 //!
 //! What to look for: no beading at
 //! joints on the opaque bézier, clean round caps, the connection reads as one
@@ -96,6 +99,24 @@ const PathDemo = struct {
         try b.positionAbsolute(tid, 40, 540);
         try b.borderColorAlpha(tid, 0xff, 0x8c, 0x42, 0.4);
         try b.borderWidth(tid, 8);
+
+        // Filled: arrowhead fill-only, arrowhead fill + stroke, non-zero ring.
+        const arrow = [_]PV{ .{ .x = 0, .y = 0 }, .{ .x = 36, .y = 18 }, .{ .x = 0, .y = 36, .close = 1 } };
+        const a1 = try b.path(&arrow);
+        try b.positionAbsolute(a1, 640, 540);
+        try b.backgroundOf(a1, .{ .r = 0xff, .g = 0x8c, .b = 0x42 });
+        const a2 = try b.path(&arrow);
+        try b.positionAbsolute(a2, 720, 540);
+        try b.backgroundOf(a2, .{ .r = 0x6c, .g = 0xa8, .b = 0xff });
+        try b.borderColor(a2, 0xf0, 0xf0, 0xf0);
+        try b.borderWidth(a2, 2);
+        const ring = [_]PV{
+            .{ .x = 0, .y = 0 },              .{ .x = 40, .y = 0 },  .{ .x = 40, .y = 40 }, .{ .x = 0, .y = 40, .close = 1 },
+            .{ .x = 10, .y = 10, .move = 1 }, .{ .x = 30, .y = 10 }, .{ .x = 30, .y = 30 }, .{ .x = 10, .y = 30, .close = 1 },
+        };
+        const r1 = try b.path(&ring);
+        try b.positionAbsolute(r1, 800, 538);
+        try b.backgroundOf(r1, .{ .r = 0x5c, .g = 0xd6, .b = 0x8a });
 
         b.close(); // canvas
     }

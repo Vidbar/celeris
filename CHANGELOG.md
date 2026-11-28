@@ -9,6 +9,24 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change (fill uses the existing `background` style key).
+
+- **Path fill.** A `NodeType.path` with a `background` color is filled: non-zero
+  winding rule, every subpath implicitly closed for filling (as in SVG), antialiased
+  edge with the same ramp as the stroke. The fill paints under the stroke and follows
+  the node's `opacity`, ancestor clips and `zIndex`. An arrowhead is three vertices
+  with `close` on the last plus `b.backgroundOf`. Fill and stroke share one pipeline,
+  buffer and batch. Cost is bounding-box pixels × edges, sized for icons, arrows and
+  node-editor shapes.
+- **Path stroke default.** An explicit `border_width` decides the stroke, and
+  `border_width 0` now draws none (it used to draw a hairline). Without one, a filled
+  path has no stroke and an unfilled path keeps the 1px default, so existing unstyled
+  paths render as before.
+- Headless backends gain `WgpuBackend.readPixels` (CPU copy of the last frame), used
+  by the new GPU pixel test for fills.
+
 ## 0.14.1 — 2026-11-27
 
 No C-ABI change.
