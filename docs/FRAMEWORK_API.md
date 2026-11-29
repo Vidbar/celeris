@@ -1977,8 +1977,13 @@ Both go on the control's accessible node:
 Tabs, Menu/MenuBar, ColumnHeader and TreeView rows are named per item instead.
 In your own components, forward them as box props: `ctx.boxNode(.{ ..., .tooltip =
 self.tooltip, .aria_label = self.aria_label }, ...)`; both accept a string, an optional
-string or `null` (applies nothing). A framework control carries `pub const interactive =
-true`; a test in `framework.zig` fails if a marked control lacks either field or doesn't
+string or `null` (applies nothing). Both strings are **borrowed**: the control keeps the
+slice you pass (the store copies it only when applying), and `mountOwned` keeps a field a
+later rebuild omits. Pass a literal or memory that outlives the mount, or pass the prop
+on every rebuild; a `bufPrint` into a stack buffer that is not re-passed leaves the
+control reading freed memory on its next own rebuild. `label`, `placeholder` and other
+string props work the same way. A framework control carries `pub const interactive =
+true`; `src/framework/conformance_test.zig` fails if a marked control lacks either field or doesn't
 forward both to one node, and if a type with `on_click`/`disabled` has no marker.
 
 For an icon-only `Button` the visible label is a glyph, which would become the accessible

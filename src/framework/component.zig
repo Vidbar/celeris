@@ -1746,7 +1746,24 @@ fn optStr(v: anytype) ?[]const u8 {
     const V = @TypeOf(v);
     if (V == @TypeOf(null)) return null;
     if (V == ?[]const u8) return v;
-    return @as([]const u8, v);
+    if (comptime isStringLike(V)) return v;
+    if (@typeInfo(V) == .optional and comptime isStringLike(@typeInfo(V).optional.child)) {
+        return if (v) |s| s else null;
+    }
+    @compileError("tooltip/aria_label prop expects a string, ?string or null, got " ++ @typeName(V));
+}
+
+/// True for types that coerce to `[]const u8`: u8 slices (any const/sentinel) and
+/// pointers to u8 arrays (string literals).
+fn isStringLike(comptime V: type) bool {
+    const info = @typeInfo(V);
+    if (info != .pointer) return false;
+    const p = info.pointer;
+    return switch (p.size) {
+        .slice => p.child == u8,
+        .one => @typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8,
+        else => false,
+    };
 }
 
 /// Normalizes an `on_*` prop value to `?Handler` (accepts `Handler` or `?Handler`).

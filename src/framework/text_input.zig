@@ -44,7 +44,7 @@ pub const TextInput = struct {
     /// Interactive-control marker: the conformance test in framework.zig requires
     /// `tooltip` and `aria_label` and checks they reach the accessible node.
     pub const interactive = true;
-    /// Minimal init props for that test.
+    /// Minimal init props for that test (internal; not part of the widget API).
     pub const test_props = .{};
 
     // Props (set from mountOwned's init_props; re-applied on rebuild).

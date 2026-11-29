@@ -20,7 +20,7 @@ No C-ABI change.
   Dropdown's trigger; RadioGroup's focusable column; VirtualGrid's viewport).
 - The `.tooltip` box prop accepts `?[]const u8` (null applies nothing), and there is a
   new `.aria_label` box prop, so a component forwards its own optional fields directly.
-- A conformance test walks `framework.zig`: a control marked `pub const interactive =
+- A conformance test (`src/framework/conformance_test.zig`) walks `framework.zig`: a control marked `pub const interactive =
   true` must declare both fields and forward them to one node, and a type with
   `on_click`/`disabled` must carry the marker.
 - **BREAKING:** `Dropdown.aria_label` is `?[]const u8 = null` (was `[]const u8 = ""`).
