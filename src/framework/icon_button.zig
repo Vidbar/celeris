@@ -32,6 +32,9 @@ pub const IconButton = struct {
     /// Glyph size in px, independent of `size`; the glyph stays centered. Not
     /// clamped — keep it below `size`.
     icon_size: f32 = DEFAULT_ICON_SIZE,
+    /// Floating hover-text (`TooltipHost`), shown after a short dwell — same as
+    /// `Button.tooltip`. Icon-only buttons should set it so they can say what they do.
+    tooltip: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     hovered: signals.Signal(bool) = undefined,
@@ -78,6 +81,7 @@ pub const IconButton = struct {
         }, .{
             Text{ .content = self.icon, .color = component.rgb(t.text.r, t.text.g, t.text.b), .size = self.icon_size },
         });
+        if (self.tooltip) |tip| try ctx.builder.tooltip(self.root, tip);
 
         // Overlay is a fine-grained render-only effect (created once, re-applied
         // untracked after a structural rebuild clears the node) — same as Button.
@@ -323,4 +327,21 @@ test "IconButton .icon_size changes the glyph, not the box" {
     try testing.expectApproxEqAbs(@as(f32, 32), r.box.width, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 32), r.box.height, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 12), r.glyph_size, 0.01);
+}
+
+test "IconButton .tooltip lands on the button node; absent by default" {
+    var env = ts.Harness.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    _ = try solvedIconButton(&env, .{ .icon = "O", .tooltip = "Close tab" });
+    const boxn = env.registry.getNode(env.registry.getNode(0).?.first_child).?.first_child;
+    try testing.expectEqualStrings("Close tab", env.store.getModifier(boxn, .tooltip).?.string);
+
+    // Default: no tooltip modifier.
+    var env2 = ts.Harness.init(testing.allocator);
+    defer env2.deinit();
+    env2.wire();
+    _ = try solvedIconButton(&env2, .{ .icon = "O" });
+    const boxn2 = env2.registry.getNode(env2.registry.getNode(0).?.first_child).?.first_child;
+    try testing.expect(env2.store.getModifier(boxn2, .tooltip) == null);
 }

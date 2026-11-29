@@ -211,6 +211,13 @@ pub const Effect = struct {
     /// `ctx` points at, but that lives elsewhere, learn that the effect is gone —
     /// the component layer uses it for build-effects that live in a caller's scope.
     on_destroy: ?OnDestroy = null,
+    /// Optional pre-run check: when it returns true the run is skipped and the
+    /// effect KEEPS its current subscriptions. The component layer uses it for
+    /// subsumption (an ancestor already rebuilt this subtree inline this propagation,
+    /// re-tracking its reads). Deciding that inside `run_fn` would be too late:
+    /// `execute` has already cleared the deps, and the skipped component would never
+    /// rebuild again on the signals only it reads.
+    skip_fn: ?*const fn (*anyopaque) bool = null,
 
     pub const OnDestroy = struct {
         ctx: *anyopaque,
@@ -234,6 +241,7 @@ pub const Effect = struct {
 
     fn execute(self: *Effect) void {
         if (!self.alive) return;
+        if (self.skip_fn) |skip| if (skip(self.ctx)) return;
         self.clearDeps();
         self.height = self.height_base; // reset to floor; reads raise it via observeHeight
         const prev = tracker.current;

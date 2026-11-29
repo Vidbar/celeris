@@ -389,3 +389,27 @@ test "Tooltip observer is cleared on unmount" {
     b.close();
     try testing.expectEqual(@as(usize, 0), env.router.observers.items.len);
 }
+
+test "Tooltip shows for an IconButton's .tooltip despite its own hover handler" {
+    const IconButton = @import("icon_button.zig").IconButton;
+    var env = TestEnv.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var b = component.UIBuilder.init(&env.registry, &env.store);
+    b.theme = dark;
+    var ctx = BuildContext{ .builder = &b, .router = &env.router, .mounts = &env.mounts };
+    _ = try b.openNodeKeyed(.box, null);
+    try ctx.mountOwned(TooltipHost, .{});
+    try ctx.mountOwned(IconButton, .{ .icon = "x", .tooltip = "Close tab" });
+    b.close();
+    const host_anchor = env.registry.getNode(0).?.first_child;
+    const host: *TooltipHost = @ptrCast(@alignCast(env.mounts.get(host_anchor).?.component_ptr));
+    const ib_anchor = env.registry.getNode(host_anchor).?.next_sibling;
+    const ib = env.registry.getNode(ib_anchor).?.first_child;
+    env.registry.getNode(ib).?.geometry = .{ .x = 10, .y = 10, .width = 32, .height = 32 };
+
+    _ = env.router.route(.{ .name = "mouse_enter", .id = "", .node_id = ib });
+    tick(&env, DWELL_TICKS + 2);
+    try testing.expect(host.showing);
+    try testing.expectEqualStrings("Close tab", env.store.getTextContent(host.text_id).?);
+}

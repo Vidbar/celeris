@@ -70,7 +70,9 @@ Ordering guarantees of the build-effect level (the delicate part, encoded in
   descendant builds.
 - **Parent→child subsumption:** if a parent's build re-runs, it re-mounts its children; a
   child's queued build-effect detects (via `propagation_gen`/`built_gen` stamps on the
-  anchor node) that its subtree was already rebuilt and skips. One `set()` → each affected
+  anchor node) that its subtree was already rebuilt and skips. The check is the effect's `skip_fn`, run
+  before the effect clears its deps, so a skipped child keeps the subscriptions the inline
+  re-mount just made. One `set()` → each affected
   build runs exactly once.
 - `batch()` coalesces N writes into one propagation → one rebuild per affected component.
 - Writes from background threads are safe *for repaint scheduling*: `signals.on_propagation_end`

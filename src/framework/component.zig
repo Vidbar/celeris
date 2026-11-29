@@ -499,6 +499,7 @@ pub const BuildContext = struct {
             };
             r.effect = try scope.createEffectDeferred(r, MountRecord.rerun, HEIGHT_BASE + depthOf(self.builder.registry, anchor));
             r.effect.is_build = true;
+            r.effect.skip_fn = MountRecord.subsumed;
             errdefer scope.destroyEffect(r.effect);
             try table.put(anchor, r);
             // Armed only after `put`: the errdefer above must not run the hook.
@@ -577,6 +578,7 @@ pub const BuildContext = struct {
             };
             r.effect = try table.scope.createEffectDeferred(r, MountRecord.rerun, HEIGHT_BASE + depthOf(self.builder.registry, anchor));
             r.effect.is_build = true;
+            r.effect.skip_fn = MountRecord.subsumed;
             try table.put(anchor, r);
             rec = r;
             callOnMount(T, inst, alloc); // state signals init here (allocator provided)
@@ -785,12 +787,18 @@ pub const MountRecord = struct {
         self.mounts.allocator.destroy(self);
     }
 
+    /// Effect `skip_fn`: an ancestor already rebuilt this subtree this propagation
+    /// (inline re-mount, which re-tracked our reads), so the queued run is redundant.
+    /// Checked before the effect clears its deps, so a skip keeps us subscribed.
+    fn subsumed(ctx: *anyopaque) bool {
+        const self: *MountRecord = @ptrCast(@alignCast(ctx));
+        const n = self.template.registry.getNode(self.anchor) orelse return false;
+        return n.built_gen == signals.currentPropagationGen();
+    }
+
     fn rerun(self: *MountRecord) void {
         const gen = signals.currentPropagationGen();
-        // Subsumption: an ancestor already rebuilt this subtree this propagation.
-        if (self.template.registry.getNode(self.anchor)) |n| {
-            if (n.built_gen == gen) return;
-        } else return; // anchor gone (removed) — nothing to rebuild
+        if (self.template.registry.getNode(self.anchor) == null) return; // anchor gone (removed) — nothing to rebuild
         var b = self.template;
         b.parent_stack = .{};
         b.rootAt(self.anchor) catch return;
@@ -3486,4 +3494,81 @@ test "mountReactive: onUnmount resetting its own scope is safe on removal and te
     defer s2.deinit();
     var r2 = ReactiveReader{ .src = &sig, .reset_scope = &s2 };
     _ = try mountReader(&env, &s2, &r2); // left for env.deinit (teardown path)
+}
+
+// ── Subsumed child keeps its subscriptions ────────────────────────────────────
+// A parent whose build writes a child's signal BEFORE re-mounting it queues the
+// child's own build-effect in the same propagation; the inline re-mount then
+// subsumes that run. The skip used to happen after `Effect.execute` had cleared
+// the deps, so the child went deaf for good to signals only it reads (Albesi:
+// editor scrollbar moved, content stayed). Covers both write orders.
+const WdChild = struct {
+    var builds: u32 = 0;
+    offset: signals.Signal(i32),
+    seen: i32 = 0,
+    pub fn build(self: *@This(), ctx: *BuildContext) !void {
+        builds += 1;
+        self.seen = self.offset.get();
+        _ = try ctx.builder.openNodeKeyed(.box, 1);
+        ctx.builder.close();
+    }
+    pub fn scrollTo(self: *@This(), v: i32) void {
+        self.offset.set(v);
+    }
+};
+const WdParent = struct {
+    trigger: *signals.Signal(i32),
+    child: *WdChild,
+    scope: *signals.Scope,
+    write_before: bool,
+    pub fn build(self: *@This(), ctx: *BuildContext) !void {
+        const t = self.trigger.get();
+        if (self.write_before) self.child.scrollTo(t * 10);
+        try ctx.mountReactiveFill(self.scope, self.child);
+        if (!self.write_before) self.child.scrollTo(t * 10 + 1);
+    }
+};
+
+fn expectChildStaysReactive(write_before: bool) !void {
+    const a = testing.allocator;
+    var registry = reg.UIRegistry.init(a);
+    defer registry.deinit();
+    var store = props.PropertyStore.init(a);
+    defer store.deinit();
+    store.setRegistry(&registry);
+    var b = UIBuilder.init(&registry, &store);
+    var mounts = MountTable.init(a);
+    defer mounts.deinit();
+    var trigger = signals.Signal(i32).init(a, 0);
+    defer trigger.deinit();
+    var scope = signals.Scope.init(a);
+    defer scope.deinit();
+    var child = WdChild{ .offset = signals.Signal(i32).init(a, -1) };
+    defer child.offset.deinit();
+    var parent = WdParent{ .trigger = &trigger, .child = &child, .scope = &scope, .write_before = write_before };
+    var ctx = BuildContext{ .builder = &b, .mounts = &mounts };
+    _ = try b.openNodeKeyed(.box, null);
+    try ctx.mountReactive(&scope, &parent);
+    b.close();
+
+    // Parent rebuild that writes the child's signal during its build.
+    trigger.set(1);
+    try testing.expectEqual(if (write_before) @as(i32, 10) else 11, child.seen);
+
+    // Later, a plain event-handler write must still rebuild the child.
+    const before = WdChild.builds;
+    child.scrollTo(999);
+    try testing.expect(WdChild.builds > before);
+    try testing.expectEqual(@as(i32, 999), child.seen);
+    child.scrollTo(1000);
+    try testing.expectEqual(@as(i32, 1000), child.seen);
+    try testing.expect(!signals.everGlitched());
+}
+
+test "Child signals written during parent build (before re-mount): child stays reactive" {
+    try expectChildStaysReactive(true);
+}
+
+test "Child signals written during parent build (after re-mount): child stays reactive" {
+    try expectChildStaysReactive(false);
 }

@@ -9,6 +9,19 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **`IconButton.tooltip`.** `?[]const u8`, shown by `TooltipHost` after the hover dwell,
+  the same as `Button.tooltip`.
+- **Fix: reactive child stopped rebuilding.** When a parent's build wrote a child's
+  signal and then re-mounted the child (`mountReactive`/`mountReactiveFill`), the child's
+  queued rebuild was skipped as redundant, but its subscriptions had already been dropped,
+  so it never rebuilt again on signals only it reads (it showed stale content until it was
+  mounted again). The skip check now runs before the subscriptions are dropped
+  (`Effect.skip_fn`).
+
 ## 0.14.2 — 2026-11-28
 
 No C-ABI change (fill uses the existing `background` style key).
