@@ -22,6 +22,12 @@ pub const DEFAULT_SIZE: f32 = 32;
 pub const DEFAULT_ICON_SIZE: f32 = 16;
 
 pub const IconButton = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .icon = "O" };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     icon: []const u8,
     on_click: ?events.Handler = null,
@@ -35,6 +41,10 @@ pub const IconButton = struct {
     /// Floating hover-text (`TooltipHost`), shown after a short dwell — same as
     /// `Button.tooltip`. Icon-only buttons should set it so they can say what they do.
     tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for a screen reader / UIA. Without it the name is
+    /// the glyph itself, which reads as meaningless — set it (often to the same text
+    /// as `tooltip`).
+    aria_label: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     hovered: signals.Signal(bool) = undefined,
@@ -78,10 +88,11 @@ pub const IconButton = struct {
             .on_click = if (self.disabled) null else self.on_click,
             .on_hover = if (self.disabled) null else ctx.hoverPressSetter(self),
             .on_press = if (self.disabled) null else ctx.signalSetter(&self.pressed),
+            .tooltip = self.tooltip,
+            .aria_label = self.aria_label,
         }, .{
             Text{ .content = self.icon, .color = component.rgb(t.text.r, t.text.g, t.text.b), .size = self.icon_size },
         });
-        if (self.tooltip) |tip| try ctx.builder.tooltip(self.root, tip);
 
         // Overlay is a fine-grained render-only effect (created once, re-applied
         // untracked after a structural rebuild clears the node) — same as Button.
@@ -329,13 +340,14 @@ test "IconButton .icon_size changes the glyph, not the box" {
     try testing.expectApproxEqAbs(@as(f32, 12), r.glyph_size, 0.01);
 }
 
-test "IconButton .tooltip lands on the button node; absent by default" {
+test "IconButton .tooltip and .aria_label land on the button node; absent by default" {
     var env = ts.Harness.init(testing.allocator);
     defer env.deinit();
     env.wire();
-    _ = try solvedIconButton(&env, .{ .icon = "O", .tooltip = "Close tab" });
+    _ = try solvedIconButton(&env, .{ .icon = "O", .tooltip = "Close tab", .aria_label = "Close" });
     const boxn = env.registry.getNode(env.registry.getNode(0).?.first_child).?.first_child;
     try testing.expectEqualStrings("Close tab", env.store.getModifier(boxn, .tooltip).?.string);
+    try testing.expectEqualStrings("Close", env.store.getModifier(boxn, .label).?.string);
 
     // Default: no tooltip modifier.
     var env2 = ts.Harness.init(testing.allocator);
@@ -344,4 +356,5 @@ test "IconButton .tooltip lands on the button node; absent by default" {
     _ = try solvedIconButton(&env2, .{ .icon = "O" });
     const boxn2 = env2.registry.getNode(env2.registry.getNode(0).?.first_child).?.first_child;
     try testing.expect(env2.store.getModifier(boxn2, .tooltip) == null);
+    try testing.expect(env2.store.getModifier(boxn2, .label) == null);
 }

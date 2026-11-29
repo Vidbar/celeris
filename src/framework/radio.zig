@@ -20,11 +20,21 @@ const Text = component.Text;
 const EdgeInsets = component.EdgeInsets;
 
 pub const Radio = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .label = "A" };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     label: []const u8 = "",
     on_select: ?events.Handler = null,
     initial_checked: bool = false,
     disabled: bool = false,
+    /// Floating hover-text (`TooltipHost`), like `Button.tooltip`.
+    tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for a screen reader / UIA; wins over any derived name.
+    aria_label: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     checked: signals.Signal(bool) = undefined,
@@ -74,6 +84,8 @@ pub const Radio = struct {
             .role = "radio",
             .on_click = if (self.disabled) null else ctx.handler(self, onClickSelect),
             .on_hover = if (self.disabled) null else ctx.signalSetter(&self.hovered),
+            .tooltip = self.tooltip,
+            .aria_label = self.aria_label,
         }, .{
             Indicator{ .rad = self },
             Text{ .content = self.label, .color = component.rgb(t.text.r, t.text.g, t.text.b), .style = t.typography.body_medium },

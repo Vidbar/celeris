@@ -21,11 +21,21 @@ const Text = component.Text;
 const EdgeInsets = component.EdgeInsets;
 
 pub const Checkbox = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .label = "On" };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     label: []const u8 = "",
     on_change: ?events.Handler = null,
     initial_checked: bool = false,
     disabled: bool = false,
+    /// Floating hover-text (`TooltipHost`), like `Button.tooltip`.
+    tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for a screen reader / UIA; wins over any derived name.
+    aria_label: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     checked: signals.Signal(bool) = undefined,
@@ -72,13 +82,16 @@ pub const Checkbox = struct {
             .role = "checkbox",
             .on_click = if (self.disabled) null else ctx.handler(self, onClickToggle),
             .on_hover = if (self.disabled) null else ctx.signalSetter(&self.hovered),
+            .tooltip = self.tooltip,
+            .aria_label = self.aria_label,
         }, .{
             Indicator{ .cb = self },
             Text{ .content = self.label, .color = component.rgb(t.text.r, t.text.g, t.text.b), .style = t.typography.body_medium },
         });
         // Name from the label, not the check glyph: the indicator renders a "✓"
         // text node that would otherwise win as the accessible name.
-        if (self.label.len > 0) try ctx.builder.ariaLabel(self.root_id, self.label);
+        // Derived name from the visible label, unless an explicit `aria_label` was given.
+        if (self.aria_label == null and self.label.len > 0) try ctx.builder.ariaLabel(self.root_id, self.label);
 
         try component.bindVisuals(self, &self.scope, &self.bound, updateVisuals);
     }

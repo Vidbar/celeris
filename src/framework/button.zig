@@ -28,6 +28,12 @@ const Text = component.Text;
 const Child = component.Child;
 
 pub const Button = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .label = "OK" };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     label: []const u8 = "",
     on_click: ?events.Handler = null,
@@ -120,6 +126,10 @@ pub const Button = struct {
             .on_click = if (self.disabled) null else self.on_click,
             .on_hover = if (self.disabled) null else ctx.hoverPressSetter(self),
             .on_press = if (self.disabled) null else ctx.signalSetter(&self.pressed),
+            // An explicit accessible name wins over the glyph label for a screen reader; both
+            // sit on the button node, the focusable element a UIA client lands on.
+            .aria_label = self.aria_label,
+            .tooltip = self.tooltip,
         }, .{
             ButtonBody{ .btn = self },
         });
@@ -131,10 +141,6 @@ pub const Button = struct {
         if (self.min_height) |h| try b.minHeight(self.root, h, .px);
         if (self.border_width) |w| try b.borderWidth(self.root, w);
         if (self.border_color) |c| try b.borderColorOf(self.root, c);
-        // An explicit accessible name wins over the glyph label for a screen reader — set on
-        // the button node itself, which is the focusable element a UIA client lands on.
-        if (self.aria_label) |name| try b.ariaLabel(self.root, name);
-        if (self.tooltip) |t2| try b.tooltip(self.root, t2);
 
         // Background is a fine-grained effect (render-only on hover/press): created
         // once, and re-applied untracked after a structural rebuild clears the node.

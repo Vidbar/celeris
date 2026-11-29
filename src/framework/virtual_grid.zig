@@ -91,6 +91,10 @@ pub fn VirtualGrid(comptime Datum: type) type {
         /// via `on_resize`: a bigger window materializes more rows/columns
         /// without a scroll.
         fill: bool = false,
+        /// Accessible name (aria-label) on the focusable viewport, e.g. "Results".
+        aria_label: ?[]const u8 = null,
+        /// Floating hover-text on the viewport, like `Button.tooltip`.
+        tooltip: ?[]const u8 = null,
         /// Extra rows AND columns kept outside the viewport so a fast scroll
         /// doesn't flash blank before the next range rebuild.
         overdraw: u32 = 4,
@@ -539,6 +543,8 @@ pub fn VirtualGrid(comptime Datum: type) type {
                 .on_scroll = ctx.handler(self, onScrollY),
                 .on_scroll_h = ctx.handler(self, onScrollX),
                 .on_key = ctx.handler(self, onKey),
+                .aria_label = self.aria_label,
+                .tooltip = self.tooltip,
                 .on_resize = ctx.handler(self, onResize),
             }, .{
                 Body{ .vg = self },
@@ -550,6 +556,8 @@ pub fn VirtualGrid(comptime Datum: type) type {
                 .on_scroll = ctx.handler(self, onScrollY),
                 .on_scroll_h = ctx.handler(self, onScrollX),
                 .on_key = ctx.handler(self, onKey),
+                .aria_label = self.aria_label,
+                .tooltip = self.tooltip,
             }, .{
                 Body{ .vg = self },
             });
@@ -684,6 +692,8 @@ const Props = struct {
     selected: ?*signals.Signal(CellRange) = null,
     focus_ring: bool = true,
     data_rev: ?*signals.Signal(u32) = null,
+    aria_label: ?[]const u8 = null,
+    tooltip: ?[]const u8 = null,
 };
 
 fn baseProps(src: *Src) Props {
@@ -957,4 +967,19 @@ test "VirtualGrid fill: growing the window materializes more rows and columns, n
     try testing.expectEqual(@as(usize, 50 + 8), vg.windowRows());
     const cells_1200 = cellCount(&env.registry, firstStrip(&env.registry, vg.body_node));
     try testing.expect(cells_1200 > cells_400);
+}
+
+// VirtualGrid is generic, so framework.zig's conformance walk can't reach it.
+test "VirtualGrid forwards tooltip and aria_label to the focusable viewport" {
+    var env = TestEnv.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var src = Src{};
+    var p = baseProps(&src);
+    p.aria_label = "Results";
+    p.tooltip = "Scroll to see more";
+    _ = try mountVG(&env, p);
+    const viewport = env.registry.getNode(env.registry.getNode(0).?.first_child).?.first_child;
+    try testing.expectEqualStrings("Results", env.store.getModifier(viewport, .label).?.string);
+    try testing.expectEqualStrings("Scroll to see more", env.store.getModifier(viewport, .tooltip).?.string);
 }

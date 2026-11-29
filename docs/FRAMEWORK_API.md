@@ -373,7 +373,7 @@ The engine keeps a separate measure cache for this content-width pass, as Yoga d
 
 **Icons (`fw.icons`).** The Codicons font is embedded and registered as a font fallback, so an icon is just a string constant drawn by the ordinary text pipeline: it tints with `color` and scales with `font_size` and DPI. Pass one as `IconButton`'s `.icon`, or as the text of any node. The constants are a curated subset — window chrome, navigation, actions (`play`, `stop_circle`, …), objects/status, and run/debug (`debug`, `debug_start`, `debug_stop`, `debug_alt`, `debug_alt_small`, `debug_continue`, `debug_step_over`, `debug_step_into`, `debug_step_out`, `debug_restart`), and file types (`file_code`, `file_media`, `file_pdf`, `file_zip`, `file_binary`, `file_text`, `json`, `markdown`, `gear`, `lock`, `package`, `terminal_bash`, `book`, `code`); the full name→codepoint table is `vendor/codicons/codicon.csv`. An icon without a constant still works: write its codepoint as a UTF-8 literal, e.g. `"\u{EB2C}"` for `play`, taking the codepoint from that table (it ships with the same font build).
 
-**Compact controls in a custom caption.** `IconButton` takes `.size` (side of the square, default 32) and `.icon_size` (glyph, default 16, independent of `.size`); `.tooltip` adds hover-text, the same as `Button.tooltip`, so an icon-only button can say what it does; the glyph stays centered and radius, hover/pressed/disabled and focus behave the same at any size. In a 35 px caption, `.{ .icon = fw.icons.play, .size = 26, .on_click = h }` lines up with other 26 px controls. `MenuBar` has `item_radius` (corner radius of each top-level button's highlight, default 0) and `item_gap` (space between buttons, default 0); its buttons keep the bar's `height`, so a bar shorter than the caption leaves margin above and below. Each button shows the theme's state layer (`text` at the M3 hover opacity) under the pointer and a stronger one (pressed opacity) while its menu is open. The highlight is a fine effect over each menu's `is_open`, so it clears on every close path (Escape, outside click, selection, switching menus). Deinit the `MenuBar` before its menus.
+**Compact controls in a custom caption.** `IconButton` takes `.size` (side of the square, default 32) and `.icon_size` (glyph, default 16, independent of `.size`); `.tooltip` and `.aria_label` (see "Common control props") let an icon-only button say what it does; the glyph stays centered and radius, hover/pressed/disabled and focus behave the same at any size. In a 35 px caption, `.{ .icon = fw.icons.play, .size = 26, .on_click = h }` lines up with other 26 px controls. `MenuBar` has `item_radius` (corner radius of each top-level button's highlight, default 0) and `item_gap` (space between buttons, default 0); its buttons keep the bar's `height`, so a bar shorter than the caption leaves margin above and below. Each button shows the theme's state layer (`text` at the M3 hover opacity) under the pointer and a stronger one (pressed opacity) while its menu is open. The highlight is a fine effect over each menu's `is_open`, so it clears on every close path (Escape, outside click, selection, switching menus). Deinit the `MenuBar` before its menus.
 
 Widgets that host children (Tabs, SplitPane, ScrollView) take a `Child` via `fw.component.childOf(ChildType, &instance)`; `ChildType` needs both `pub fn build(self, ctx) !void` and `pub fn deinit(self) void` (an empty `deinit` is fine; it runs when the child unmounts); some (e.g. a `Button` with composed content) take a slot via `fw.component.slot(&.{ ... })`. See `examples/dashboard.zig` for the full showcase.
 
@@ -1817,7 +1817,7 @@ modifiers for you; prefer them. Delivery follows the
   the box does not take keys away from the widget (Escape to close keeps working).
   Applies to right presses as well.
 - `try b.tooltip(node, "text")` — a tooltip shown after a hover dwell, rendered by the
-  app's `TooltipHost`. Same as the `.tooltip` box prop, but usable on a node that already
+  app's `TooltipHost`. Same as the `.tooltip` box prop (which also takes `?[]const u8`), but usable on a node that already
   exists. It also makes the node hoverable with an id of its own, **replacing** any
   `hoverable` action id set before it; to keep your own hover handler, call `hoverable`
   after `tooltip`.
@@ -1961,8 +1961,28 @@ assistive tech attached pays nothing.
 > is unreachable), and Linux AT-SPI — the semantic tree is platform-agnostic, but only
 > the Win32 bridge is built.
 
-**Widget shortcut — `aria_label`.** For an icon-only `Button` the visible label is a
-glyph, which would become the accessible name. Pass `.aria_label` and that wins:
+**Common control props — `tooltip` and `aria_label`.** Every interactive control takes
+both as `?[]const u8 = null`: `tooltip` is hover-text shown by the app's `TooltipHost`,
+`aria_label` is the accessible name a screen reader announces, and it wins over any name
+the control derives (Checkbox's `label`, TextInput's `placeholder`, a Button's glyph).
+Both go on the control's accessible node:
+
+| Control | Node |
+|---|---|
+| Button, IconButton, Checkbox, Radio, Slider, TextInput, TextArea | root |
+| Dropdown | the trigger (`trigger_id`) |
+| RadioGroup | the focusable column inside the `radiogroup` node |
+| VirtualGrid | the focusable viewport |
+
+Tabs, Menu/MenuBar, ColumnHeader and TreeView rows are named per item instead.
+In your own components, forward them as box props: `ctx.boxNode(.{ ..., .tooltip =
+self.tooltip, .aria_label = self.aria_label }, ...)`; both accept a string, an optional
+string or `null` (applies nothing). A framework control carries `pub const interactive =
+true`; a test in `framework.zig` fails if a marked control lacks either field or doesn't
+forward both to one node, and if a type with `on_click`/`disabled` has no marker.
+
+For an icon-only `Button` the visible label is a glyph, which would become the accessible
+name; `.aria_label` fixes that:
 
 ```zig
 try ctx.mountOwned(fw.button.Button, .{

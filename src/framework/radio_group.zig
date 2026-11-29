@@ -27,11 +27,22 @@ const EdgeInsets = component.EdgeInsets;
 const NO_HOVER: usize = std.math.maxInt(usize);
 
 pub const RadioGroup = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .options = &.{ "A", "B" } };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     options: []const []const u8 = &.{},
     on_change: ?events.Handler = null,
     initial_selected: usize = 0,
     disabled: bool = false,
+    /// Floating hover-text (`TooltipHost`), like `Button.tooltip`. Lives on the focusable
+    /// column (the node keyboard focus and a screen reader land on), with `aria_label`.
+    tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for the group, on the focusable column.
+    aria_label: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     selected: signals.Signal(usize) = undefined,
@@ -134,6 +145,8 @@ pub const RadioGroup = struct {
             .direction = .column,
             .focusable = !self.disabled,
             .on_key = if (self.disabled) null else ctx.handler(self, onKey),
+            .tooltip = self.tooltip,
+            .aria_label = self.aria_label,
         }, .{
             Rows{ .grp = self },
         });

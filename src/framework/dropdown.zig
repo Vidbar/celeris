@@ -47,6 +47,12 @@ const ARROW_SIZE: f32 = 12;
 const PLACEHOLDER = "Select...";
 
 pub const Dropdown = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{ .options = &.{ "A", "B" } };
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     options: []const []const u8 = &.{},
     /// Optional caller-owned selected index (two-way, lifted-state convention).
@@ -78,7 +84,9 @@ pub const Dropdown = struct {
     /// Found empty over UI Automation with a real client (NVDA/Narrator read
     /// nothing when landing on the control) while every sibling widget in the
     /// same form (Button, Checkbox, Edit) had a name.
-    aria_label: []const u8 = "",
+    aria_label: ?[]const u8 = null,
+    /// Floating hover-text (`TooltipHost`) on the trigger, like `Button.tooltip`.
+    tooltip: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     is_open: signals.Signal(bool) = undefined,
@@ -258,6 +266,8 @@ pub const Dropdown = struct {
             .on_click = if (self.disabled) null else ctx.handler(self, onTriggerClick),
             .on_key = if (self.disabled) null else ctx.handler(self, onKey),
             .on_hover = if (self.disabled) null else ctx.signalSetter(&self.hovered),
+            .aria_label = self.aria_label,
+            .tooltip = self.tooltip,
         }, .{
             TriggerLabel{ .dd = self },
         });
@@ -268,7 +278,6 @@ pub const Dropdown = struct {
         // ExpandCollapse.Expand/Collapse (a synthetic click) lands on a clickable
         // element instead of the outer wrapper.
         try b.role(self.trigger_id, "dropdown");
-        if (self.aria_label.len > 0) try b.ariaLabel(self.trigger_id, self.aria_label);
 
         // Menu (always present, clipped to height 0 when closed).
         self.menu_id = try ctx.boxNode(.{

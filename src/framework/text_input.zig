@@ -41,6 +41,12 @@ fn charW() f32 {
 const BULLET = "\u{2022}"; // • (U+2022, 3 UTF-8 bytes) — password mask glyph
 
 pub const TextInput = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{};
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     /// Seed text, applied to the buffer once in `onMount`.
     initial_text: []const u8 = "",
@@ -55,6 +61,10 @@ pub const TextInput = struct {
     /// Placeholder text shown (dimmed, `text_disabled`) while the buffer is empty.
     /// Purely visual — it never enters the edit model, so the caret stays at 0.
     placeholder: []const u8 = "",
+    /// Floating hover-text (`TooltipHost`), like `Button.tooltip`.
+    tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for a screen reader / UIA; wins over any derived name.
+    aria_label: ?[]const u8 = null,
     /// Password mode: the text node shows one `'•'` per codepoint (a shadow buffer,
     /// rebuilt on mutation); caret/click map over the bullets, and copy/cut are
     /// disabled so the secret never reaches the clipboard.
@@ -397,7 +407,10 @@ pub const TextInput = struct {
         // what's typed — the live buffer is the Value (ValuePattern), not the
         // Name. Without this, a UIA client would see the Name track keystrokes
         // and lose the identifier it searched by.
-        if (self.placeholder.len > 0) try b.ariaLabel(root, self.placeholder);
+        if (self.aria_label) |name| {
+            try b.ariaLabel(root, name);
+        } else if (self.placeholder.len > 0) try b.ariaLabel(root, self.placeholder);
+        if (self.tooltip) |tip| try b.tooltip(root, tip);
         try b.overflowHidden(root);
         if (self.theme.radius_base > 0) try b.radius(root, self.theme.radius_base);
 

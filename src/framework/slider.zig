@@ -22,10 +22,20 @@ const theme_mod = @import("theme.zig");
 const BuildContext = component.BuildContext;
 
 pub const Slider = struct {
+    /// Interactive-control marker: the conformance test in framework.zig requires
+    /// `tooltip` and `aria_label` and checks they reach the accessible node.
+    pub const interactive = true;
+    /// Minimal init props for that test.
+    pub const test_props = .{};
+
     // Props (set from mountOwned's init_props; re-applied on rebuild).
     on_change: ?events.Handler = null,
     initial_value: f32 = 0,
     disabled: bool = false,
+    /// Floating hover-text (`TooltipHost`), like `Button.tooltip`.
+    tooltip: ?[]const u8 = null,
+    /// Accessible name (aria-label) for a screen reader / UIA; wins over any derived name.
+    aria_label: ?[]const u8 = null,
 
     // State (auto-created in onMount; preserved across rebuilds).
     value: signals.Signal(f32) = undefined,
@@ -121,6 +131,8 @@ pub const Slider = struct {
             .on_mouse_up = if (self.disabled) null else ctx.handler(self, onUp),
             .on_key = if (self.disabled) null else ctx.handler(self, onKey),
             .on_hover = if (self.disabled) null else ctx.signalSetter(&self.hovered),
+            .tooltip = self.tooltip,
+            .aria_label = self.aria_label,
         }, .{
             Body{ .sld = self },
         });

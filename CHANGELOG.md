@@ -13,8 +13,19 @@ listed here as well.
 
 No C-ABI change.
 
-- **`IconButton.tooltip`.** `?[]const u8`, shown by `TooltipHost` after the hover dwell,
-  the same as `Button.tooltip`.
+- **Common control props: `tooltip` and `aria_label`** (`?[]const u8 = null`) on every
+  interactive control: Button, IconButton, Checkbox, Radio, RadioGroup, Slider, Dropdown,
+  TextInput, TextArea, VirtualGrid. `aria_label` wins over a derived name (Checkbox
+  `label`, TextInput `placeholder`). Each goes on the control's accessible node (root;
+  Dropdown's trigger; RadioGroup's focusable column; VirtualGrid's viewport).
+- The `.tooltip` box prop accepts `?[]const u8` (null applies nothing), and there is a
+  new `.aria_label` box prop, so a component forwards its own optional fields directly.
+- A conformance test walks `framework.zig`: a control marked `pub const interactive =
+  true` must declare both fields and forward them to one node, and a type with
+  `on_click`/`disabled` must carry the marker.
+- **BREAKING:** `Dropdown.aria_label` is `?[]const u8 = null` (was `[]const u8 = ""`).
+  String literals still work; code that read `.len` or passed `""` for "none" passes
+  `null` instead.
 - **Fix: reactive child stopped rebuilding.** When a parent's build wrote a child's
   signal and then re-mounted the child (`mountReactive`/`mountReactiveFill`), the child's
   queued rebuild was skipped as redundant, but its subscriptions had already been dropped,
