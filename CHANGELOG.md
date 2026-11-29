@@ -24,8 +24,8 @@ No C-ABI change.
   true` must declare both fields and forward them to one node, and a type with
   `on_click`/`disabled` must carry the marker.
 - **BREAKING:** `Dropdown.aria_label` is `?[]const u8 = null` (was `[]const u8 = ""`).
-  String literals still work; code that read `.len` or passed `""` for "none" passes
-  `null` instead.
+  String literals still work, and `""` still means "none" (for every control, an empty
+  `tooltip`/`aria_label` applies nothing). Only code that read `.aria_label.len` changes.
 - **Fix: reactive child stopped rebuilding.** When a parent's build wrote a child's
   signal and then re-mounted the child (`mountReactive`/`mountReactiveFill`), the child's
   queued rebuild was skipped as redundant, but its subscriptions had already been dropped,

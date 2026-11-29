@@ -1742,13 +1742,20 @@ const HitKind = enum { clickable, right_clickable, hoverable, focusable, scrolla
 
 /// Normalizes a text prop (`tooltip`, `aria_label`) to `?[]const u8`: accepts a
 /// string, an optional string, or `null`.
+/// An empty name or tooltip means "none" (the old Dropdown `""` convention), so a
+/// control falls back to its derived name instead of announcing nothing.
+pub fn nonEmpty(s: ?[]const u8) ?[]const u8 {
+    const v = s orelse return null;
+    return if (v.len == 0) null else v;
+}
+
 fn optStr(v: anytype) ?[]const u8 {
     const V = @TypeOf(v);
     if (V == @TypeOf(null)) return null;
-    if (V == ?[]const u8) return v;
-    if (comptime isStringLike(V)) return v;
+    if (V == ?[]const u8) return nonEmpty(v);
+    if (comptime isStringLike(V)) return nonEmpty(v);
     if (@typeInfo(V) == .optional and comptime isStringLike(@typeInfo(V).optional.child)) {
-        return if (v) |s| s else null;
+        return if (v) |s| nonEmpty(s) else null;
     }
     @compileError("tooltip/aria_label prop expects a string, ?string or null, got " ++ @typeName(V));
 }

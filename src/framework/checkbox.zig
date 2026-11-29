@@ -91,7 +91,7 @@ pub const Checkbox = struct {
         // Name from the label, not the check glyph: the indicator renders a "✓"
         // text node that would otherwise win as the accessible name.
         // Derived name from the visible label, unless an explicit `aria_label` was given.
-        if (self.aria_label == null and self.label.len > 0) try ctx.builder.ariaLabel(self.root_id, self.label);
+        if (component.nonEmpty(self.aria_label) == null and self.label.len > 0) try ctx.builder.ariaLabel(self.root_id, self.label);
 
         try component.bindVisuals(self, &self.scope, &self.bound, updateVisuals);
     }

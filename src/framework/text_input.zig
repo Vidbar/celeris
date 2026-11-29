@@ -407,10 +407,10 @@ pub const TextInput = struct {
         // what's typed — the live buffer is the Value (ValuePattern), not the
         // Name. Without this, a UIA client would see the Name track keystrokes
         // and lose the identifier it searched by.
-        if (self.aria_label) |name| {
+        if (component.nonEmpty(self.aria_label)) |name| {
             try b.ariaLabel(root, name);
         } else if (self.placeholder.len > 0) try b.ariaLabel(root, self.placeholder);
-        if (self.tooltip) |tip| try b.tooltip(root, tip);
+        if (component.nonEmpty(self.tooltip)) |tip| try b.tooltip(root, tip);
         try b.overflowHidden(root);
         if (self.theme.radius_base > 0) try b.radius(root, self.theme.radius_base);
 
@@ -1115,4 +1115,18 @@ test "The caret band is derived from the shared vertical metrics and covers the 
     // satisfied this only for the font size and box height they were written for.
     try testing.expect(vl.caret_top <= vl.cap_top);
     try testing.expect(vl.caret_top + vl.caret_height >= vl.ink_bottom);
+}
+
+test "TextInput: empty aria_label means none, so the placeholder stays the name" {
+    var env = ts.Harness.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var b = component.UIBuilder.init(&env.registry, &env.store);
+    var ctx = component.BuildContext{ .builder = &b, .router = &env.router, .mounts = &env.mounts };
+    _ = try b.openNodeKeyed(.box, null);
+    try ctx.mountOwned(TextInput, .{ .placeholder = "Search", .aria_label = "", .tooltip = "" });
+    b.close();
+    const root = env.registry.getNode(env.registry.getNode(0).?.first_child).?.first_child;
+    try testing.expectEqualStrings("Search", env.store.getModifier(root, .label).?.string);
+    try testing.expect(env.store.getModifier(root, .tooltip) == null);
 }

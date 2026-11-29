@@ -1977,7 +1977,7 @@ Both go on the control's accessible node:
 Tabs, Menu/MenuBar, ColumnHeader and TreeView rows are named per item instead.
 In your own components, forward them as box props: `ctx.boxNode(.{ ..., .tooltip =
 self.tooltip, .aria_label = self.aria_label }, ...)`; both accept a string, an optional
-string or `null` (applies nothing). Both strings are **borrowed**: the control keeps the
+string or `null`; `null` and `""` both apply nothing, so the control keeps its derived name. Both strings are **borrowed**: the control keeps the
 slice you pass (the store copies it only when applying), and `mountOwned` keeps a field a
 later rebuild omits. Pass a literal or memory that outlives the mount, or pass the prop
 on every rebuild; a `bufPrint` into a stack buffer that is not re-passed leaves the
