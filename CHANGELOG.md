@@ -9,6 +9,16 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **Fix: tooltip text clipped at the end** ("Run" showed as "Ru"). `TooltipHost` sized
+  its border-box panel as text + padding, leaving out the 1 px border, and used the font
+  size as the line height. The panel now adds the border, uses the real line height, and
+  rounds the text width up to whole pixels plus 1 px of slack (on Linux an exact fit
+  still wrapped onto a second, clipped line).
+
 ## 0.15.0 — 2026-11-29
 
 No C-ABI change.

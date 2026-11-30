@@ -29,6 +29,7 @@ const events = @import("events.zig");
 const props = @import("../core/properties.zig");
 const reg = @import("../core/registry.zig");
 const theme_mod = @import("theme.zig");
+const text_mod = @import("../render/text.zig");
 
 const BuildContext = component.BuildContext;
 
@@ -45,6 +46,13 @@ pub const DWELL_TICKS: u32 = 1;
 const FONT_SIZE: f32 = 13;
 const PAD_X: f32 = 8;
 const PAD_Y: f32 = 5;
+/// Panel border. The panel is sized border-box (width includes border + padding), so
+/// the border must be added to the size or it eats into the text box.
+const BORDER: f32 = 1;
+/// Extra width so the text never wraps: the layout's wrap test and the host's measure
+/// can disagree by a fraction (seen on Linux: "Run" measured exactly the content width
+/// and still broke onto two lines, clipped by the panel's height).
+const WRAP_SLACK: f32 = 1;
 const MAX_TEXT = 256;
 /// Paints over the app, but under toasts (`ToastHost` uses 210).
 const Z_INDEX: f32 = 200;
@@ -143,8 +151,10 @@ pub const TooltipHost = struct {
         const node = registry.getNode(self.pending_node) orelse return;
 
         const tw: f32 = if (self.measure) |m| m.width(self.text(), FONT_SIZE) else @as(f32, @floatFromInt(self.text_len)) * 7.0;
-        self.panel_w = tw + 2 * PAD_X;
-        self.panel_h = FONT_SIZE + 2 * PAD_Y;
+        // Round the text up to whole pixels: measuring and drawing can disagree by a
+        // fraction (snapping, DPI), and a box a hair too narrow wraps or clips the last glyph.
+        self.panel_w = @ceil(tw) + WRAP_SLACK + 2 * (PAD_X + BORDER);
+        self.panel_h = @ceil(text_mod.lineHeight(FONT_SIZE)) + 2 * (PAD_Y + BORDER);
 
         // Anchor below-left of the node, then clamp/flip so the panel never runs off
         // the window (the same off-screen-panel class of bug other floating widgets
@@ -182,7 +192,7 @@ pub const TooltipHost = struct {
         try b.padding(self.panel_id, PAD_Y, PAD_X, PAD_Y, PAD_X);
         try b.radius(self.panel_id, 4);
         try b.backgroundAlpha(self.panel_id, t.surface_highest.r, t.surface_highest.g, t.surface_highest.b, 255);
-        try b.borderWidth(self.panel_id, 1);
+        try b.borderWidth(self.panel_id, BORDER);
         try b.borderColorOf(self.panel_id, t.border_color);
         try b.overflowHidden(self.panel_id);
         self.text_id = try b.addText("");
@@ -231,6 +241,7 @@ const testing = std.testing;
 const dark = theme_mod.Theme.dark();
 
 const TestEnv = @import("test_support.zig").Harness;
+const ts_mod = @import("test_support.zig");
 
 /// Mounts the host + one hoverable node carrying a `.tooltip`. Returns the host and
 /// the target node id.
@@ -412,4 +423,56 @@ test "Tooltip shows for an IconButton's .tooltip despite its own hover handler" 
     tick(&env, DWELL_TICKS + 2);
     try testing.expect(host.showing);
     try testing.expectEqualStrings("Close tab", env.store.getTextContent(host.text_id).?);
+}
+
+fn atlasWidth(ctx: *anyopaque, s: []const u8, size: f32) f32 {
+    const atlas: *text_mod.FontAtlas = @ptrCast(@alignCast(ctx));
+    return atlas.measureWidthSnapped(s, size, 1.0);
+}
+
+test "Tooltip text fits inside the panel's content box (border included)" {
+    // Regression: the panel was sized text + padding, but it is border-box with a
+    // 1 px border and overflowHidden, so "Run" showed as "Ru".
+    const ttf = try ts_mod.loadSystemFont(testing.allocator);
+    defer testing.allocator.free(ttf);
+    var atlas = try text_mod.FontAtlas.init(testing.allocator, ttf, 72.0);
+    defer atlas.deinit();
+
+    var env = TestEnv.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var b = component.UIBuilder.init(&env.registry, &env.store);
+    b.theme = dark;
+    b.measure = .{ .ctx = @ptrCast(&atlas), .measureFn = atlasWidth };
+    var ctx = BuildContext{ .builder = &b, .router = &env.router, .mounts = &env.mounts };
+    const root = try b.openNodeKeyed(.box, null);
+    try b.width(root, 800, .px);
+    try b.height(root, 600, .px);
+    const target = try ctx.boxNode(.{ .width = component.px(32), .height = 32, .tooltip = "Run" }, .{});
+    try ctx.mountOwned(TooltipHost, .{});
+    b.close();
+    const anchor = env.registry.getNode(target).?.next_sibling;
+    const host: *TooltipHost = @ptrCast(@alignCast(env.mounts.get(anchor).?.component_ptr));
+
+    env.solveWith(&atlas, root, 800, 600);
+    env.route(.{ .name = "mouse_enter", .id = "", .node_id = target });
+    tick(&env, DWELL_TICKS + 1);
+    try testing.expect(host.showing);
+    env.solveWith(&atlas, root, 800, 600);
+
+    const panel = env.geom(host.panel_id);
+    const txt = env.geom(host.text_id);
+    const inset_x = BORDER + PAD_X;
+    const inset_y = BORDER + PAD_Y;
+    const content_w = panel.width - 2 * inset_x;
+    const content_h = panel.height - 2 * inset_y;
+    const eps: f32 = 0.01;
+    // The whole string fits on one line of the content box...
+    try testing.expect(atlasWidth(@ptrCast(&atlas), "Run", FONT_SIZE) <= content_w + eps);
+    // ...and the solved text node lies inside it.
+    try testing.expect(txt.width > 0 and txt.height > 0);
+    try testing.expect(txt.x >= panel.x + inset_x - eps);
+    try testing.expect(txt.y >= panel.y + inset_y - eps);
+    try testing.expect(txt.x + txt.width <= panel.x + inset_x + content_w + eps);
+    try testing.expect(txt.y + txt.height <= panel.y + inset_y + content_h + eps);
 }
