@@ -64,6 +64,10 @@ pub const Cell = struct {
     text: []const u8,
     /// Text color of this cell. Null = the tree's row text color.
     color: ?theme_mod.Color = null,
+    /// Hover text for this cell (e.g. the whole value when the column cuts it),
+    /// shown by `TooltipHost` like `UIBuilder.tooltip`. Null or `""` = none.
+    /// Caller-owned, like `text`.
+    tooltip: ?[]const u8 = null,
 };
 
 pub const TreeNodeType = enum { branch, leaf };
@@ -85,6 +89,10 @@ pub const TreeNode = struct {
     /// column shows the name). Missing trailing cells draw empty; extra ones are
     /// ignored. Caller-owned, like `name`.
     cells: []const Cell = &.{},
+    /// Hover text for the first column (the name), shown by `TooltipHost`. With
+    /// `TreeView.columns` it covers column 0; without, the whole row. Null or
+    /// `""` = none. Caller-owned, like `name`.
+    tooltip: ?[]const u8 = null,
 
     children: std.array_list.Managed(TreeNode),
 };
@@ -988,6 +996,13 @@ pub const TreeView = struct {
         try b.clickable(row, auto_id);
         try b.hoverable(row, auto_id);
         try b.rightClickable(row, auto_id);
+        // Per-cell tooltips make a cell box hoverable, which would take the
+        // (exclusive) hover away from the row and drop its highlight: the row
+        // then keeps it over its whole subtree. Rows without tooltips are unchanged.
+        if (has_cols and rowHasCellTooltip(node, self.columns.len)) try b.hoverWithin(row);
+        if (!has_cols) {
+            if (component.nonEmpty(node.tooltip)) |tip| try b.tooltip(row, tip);
+        }
         if (self.router) |r| {
             const h = self.rowHandler();
             try r.onNode(row, .click, h);
@@ -1012,6 +1027,7 @@ pub const TreeView = struct {
             try b.alignItems(col0, .center);
             try b.overflowHidden(col0);
             try b.paddingLeft(col0, @max(0, indent_px - FOCUS_OUTLINE_W));
+            if (component.nonEmpty(node.tooltip)) |tip| try b.tooltip(col0, tip);
         }
 
         // Chevron. On branches it is its own hit-target: clicking it toggles
@@ -1088,6 +1104,9 @@ pub const TreeView = struct {
                 try b.alignItems(cell, .center);
                 try b.overflowHidden(cell);
                 const text: []const u8 = if (k < node.cells.len) node.cells[k].text else "";
+                if (k < node.cells.len) {
+                    if (component.nonEmpty(node.cells[k].tooltip)) |tip| try b.tooltip(cell, tip);
+                }
                 const t = try b.addText(text);
                 try b.flexShrink(t, 1);
                 try b.minWidth(t, 0, .px);
@@ -1334,6 +1353,16 @@ pub const TreeView = struct {
         }
     }
 };
+
+/// Whether a columnar row has a tooltip on column 0 or on a shown cell.
+fn rowHasCellTooltip(node: *const TreeNode, ncols: usize) bool {
+    if (component.nonEmpty(node.tooltip) != null) return true;
+    const n = @min(node.cells.len, ncols -| 1);
+    for (node.cells[0..n]) |cell| {
+        if (component.nonEmpty(cell.tooltip) != null) return true;
+    }
+    return false;
+}
 
 /// The accessible name of a columnar row: the name and the cells joined by ", "
 /// ("x, 42, i32"), truncated to `buf`. Empty trailing cells are skipped.
@@ -2980,6 +3009,101 @@ test "TreeView columns: cells line up at the column edges, clip, and take per-ce
     try testing.expectEqualStrings("x, 42, i32", t.env.store.getModifier(x_row.row, .label).?.string);
 }
 
+test "TreeView columns: a cell tooltip lands on its cell box; no tooltip (or \"\") leaves none and the row unchanged" {
+    var t: TreeEnv = undefined;
+    t.init(testing.allocator);
+    defer t.deinit();
+    var fx: ColsFixture = undefined;
+    try fx.init(testing.allocator, &t);
+    defer fx.deinit();
+    fx.x_cells[0].tooltip = "42 (0x2a)";
+    fx.x_cells[1].tooltip = ""; // empty means none
+    const tv = try t.mount(.{ .columns = &fx.cols });
+    const st = &t.env.store;
+
+    try testing.expectEqualStrings("42 (0x2a)", st.getModifier(cellBox(tv, 2, 0), .tooltip).?.string);
+    try testing.expect(st.getModifier(cellBox(tv, 2, 1), .tooltip) == null);
+    try testing.expect(st.getModifier(cellBox(tv, 2, 1), .hoverable) == null);
+    try testing.expect(st.getModifier(cellBox(tv, 3, 0), .tooltip) == null);
+    try testing.expect(st.getModifier(rowFor(tv, 2).col0, .tooltip) == null);
+    // Only a row with a tooltip keeps its hover over the subtree.
+    try testing.expect(st.modifierFlag(rowFor(tv, 2).row, .hover_within));
+    try testing.expect(!st.modifierFlag(rowFor(tv, 3).row, .hover_within));
+}
+
+test "TreeView: a node tooltip covers column 0 with columns, the whole row without" {
+    var t: TreeEnv = undefined;
+    t.init(testing.allocator);
+    defer t.deinit();
+    var fx: ColsFixture = undefined;
+    try fx.init(testing.allocator, &t);
+    defer fx.deinit();
+    t.roots.items[0].children.items[1].tooltip = "y: u8";
+    const tv = try t.mount(.{ .columns = &fx.cols });
+    try testing.expectEqualStrings("y: u8", t.env.store.getModifier(rowFor(tv, 3).col0, .tooltip).?.string);
+    try testing.expect(t.env.store.modifierFlag(rowFor(tv, 3).row, .hover_within));
+
+    var t2: TreeEnv = undefined;
+    t2.init(testing.allocator);
+    defer t2.deinit();
+    var n = leaf(testing.allocator, 1, "a_very_long_file_name.zig");
+    n.tooltip = "src/a_very_long_file_name.zig";
+    try t2.roots.append(n);
+    const tv2 = try t2.mount(.{});
+    const row = rowFor(tv2, 1).row;
+    try testing.expectEqualStrings("src/a_very_long_file_name.zig", t2.env.store.getModifier(row, .tooltip).?.string);
+    try testing.expect(!t2.env.store.modifierFlag(row, .hover_within));
+}
+
+test "TreeView columns: hovering a tooltip cell keeps the row hovered, and a click on it still selects the row" {
+    var t: TreeEnv = undefined;
+    t.init(testing.allocator);
+    defer t.deinit();
+    var fx: ColsFixture = undefined;
+    try fx.init(testing.allocator, &t);
+    defer fx.deinit();
+    fx.x_cells[0].tooltip = "42 (0x2a)";
+    const tv = try t.mount(.{ .columns = &fx.cols });
+    t.env.solve(0, 400, 300);
+    try t.env.bakeHits();
+
+    const g = t.env.geom(cellBox(tv, 2, 0));
+    const x = g.x + g.width / 2;
+    const y = g.y + g.height / 2;
+    _ = t.env.inputRouter(0).mouseMove(x, y);
+    // The cell takes the exclusive hover (TooltipHost arms on it) ...
+    try testing.expectEqual(@as(?reg.NodeId, cellBox(tv, 2, 0)), t.env.pointer.hovered);
+    // ... and the row stays highlighted.
+    try testing.expectEqual(@as(?usize, 2), tv.hovSig().peek());
+
+    _ = t.env.inputRouter(0).mouseDown(x, y);
+    t.env.inputRouter(0).mouseUp(x, y, 1);
+    try testing.expectEqual(@as(?usize, 2), tv.selSig().peek());
+}
+
+test "TreeView columns: cell tooltips follow a data swap" {
+    var t: TreeEnv = undefined;
+    t.init(testing.allocator);
+    defer t.deinit();
+    var fx: ColsFixture = undefined;
+    try fx.init(testing.allocator, &t);
+    defer fx.deinit();
+    var rev = signals.Signal(u32).init(testing.allocator, 0);
+    defer rev.deinit();
+    fx.x_cells[0].tooltip = "old";
+    const tv = try t.mount(.{ .columns = &fx.cols, .data_rev = &rev });
+    try testing.expectEqualStrings("old", t.env.store.getModifier(cellBox(tv, 2, 0), .tooltip).?.string);
+
+    // The value moves from x to y: the reused cell nodes must not keep it.
+    fx.x_cells[0].tooltip = null;
+    fx.y_cells[0].tooltip = "new";
+    rev.set(1);
+    const st = &t.env.store;
+    try testing.expect(st.getModifier(cellBox(tv, 2, 0), .tooltip) == null);
+    try testing.expect(!st.modifierFlag(rowFor(tv, 2).row, .hover_within));
+    try testing.expectEqualStrings("new", st.getModifier(cellBox(tv, 3, 0), .tooltip).?.string);
+    try testing.expect(st.modifierFlag(rowFor(tv, 3).row, .hover_within));
+}
 test "TreeView columns: a width change re-lays the cells render-only (same row nodes) and republishes the total" {
     var t: TreeEnv = undefined;
     t.init(testing.allocator);

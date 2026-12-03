@@ -9,6 +9,15 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **TreeView: tooltip per cell.** `tree_view.Cell.tooltip` and `TreeNode.tooltip` (column 0,
+  or the whole row without columns) show hover text through `TooltipHost`, e.g. a long
+  value cut by its column. Caller-owned; null or `""` means none. A row with a tooltip
+  uses `hover_within`, so its highlight stays while the pointer is over the cell.
+
 ## 0.15.1 — 2026-11-29
 
 No C-ABI change.
