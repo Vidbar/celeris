@@ -1821,7 +1821,8 @@ modifiers for you; prefer them. Delivery follows the
   app's `TooltipHost`. Same as the `.tooltip` box prop (which also takes `?[]const u8`), but usable on a node that already
   exists. It also makes the node hoverable with an id of its own, **replacing** any
   `hoverable` action id set before it; to keep your own hover handler, call `hoverable`
-  after `tooltip`.
+  after `tooltip`. The tooltip is one line. Text longer than 256 bytes, or wider than
+  the window, is cut on a character boundary and ends in "…".
 - `try b.pointerEventsNone(node)` — hit-testing skips this node, so a click, hover or
   wheel over it goes to whatever is below it (a sibling underneath, or its parent). It
   is still drawn and still focusable. **Unlike CSS `pointer-events: none`, it is not

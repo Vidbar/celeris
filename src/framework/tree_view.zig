@@ -996,9 +996,10 @@ pub const TreeView = struct {
         try b.clickable(row, auto_id);
         try b.hoverable(row, auto_id);
         try b.rightClickable(row, auto_id);
-        // Per-cell tooltips make a cell box hoverable, which would take the
-        // (exclusive) hover away from the row and drop its highlight: the row
-        // then keeps it over its whole subtree. Rows without tooltips are unchanged.
+        // With columns, a tooltip (a cell's, or the node's on column 0) makes that
+        // box hoverable, which would take the (exclusive) hover away from the row
+        // and drop its highlight: the row then keeps it over its whole subtree.
+        // Rows without tooltips are unchanged.
         if (has_cols and rowHasCellTooltip(node, self.columns.len)) try b.hoverWithin(row);
         if (!has_cols) {
             if (component.nonEmpty(node.tooltip)) |tip| try b.tooltip(row, tip);

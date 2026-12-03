@@ -17,6 +17,10 @@ No C-ABI change.
   or the whole row without columns) show hover text through `TooltipHost`, e.g. a long
   value cut by its column. Caller-owned; null or `""` means none. A row with a tooltip
   uses `hover_within`, so its highlight stays while the pointer is over the cell.
+- **Fix: long tooltips.** `TooltipHost` cut text past 256 bytes at a byte, which could
+  split a UTF-8 character and draw garbage, and a one-line text wider than the window ran
+  off its edge. Both now cut on a character boundary and end in "…", and the panel stays
+  inside the window.
 
 ## 0.15.1 — 2026-11-29
 

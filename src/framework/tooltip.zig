@@ -30,6 +30,7 @@ const props = @import("../core/properties.zig");
 const reg = @import("../core/registry.zig");
 const theme_mod = @import("theme.zig");
 const text_mod = @import("../render/text.zig");
+const platform = @import("../platform/platform.zig");
 
 const BuildContext = component.BuildContext;
 
@@ -53,7 +54,12 @@ const BORDER: f32 = 1;
 /// can disagree by a fraction (seen on Linux: "Run" measured exactly the content width
 /// and still broke onto two lines, clipped by the panel's height).
 const WRAP_SLACK: f32 = 1;
+/// Longest tooltip kept, in bytes. A longer one is cut on a character boundary
+/// and ends in "…" (see `setText`).
 const MAX_TEXT = 256;
+const ELLIPSIS = "…";
+/// Gap left between a window-wide panel and each window edge.
+const EDGE: f32 = 4;
 /// Paints over the app, but under toasts (`ToastHost` uses 210).
 const Z_INDEX: f32 = 200;
 
@@ -95,6 +101,40 @@ pub const TooltipHost = struct {
         return self.text_buf[0..self.text_len];
     }
 
+    /// Copies `t` into the buffer. Past `MAX_TEXT` bytes it keeps whole characters
+    /// only (a byte cut could split one and draw garbage) and ends in "…", so a cut
+    /// value never reads as the whole one.
+    fn setText(self: *TooltipHost, t: []const u8) void {
+        if (t.len <= MAX_TEXT) {
+            @memcpy(self.text_buf[0..t.len], t);
+            self.text_len = t.len;
+            return;
+        }
+        const keep = platform.utf8Truncate(t, MAX_TEXT - ELLIPSIS.len).len;
+        @memcpy(self.text_buf[0..keep], t[0..keep]);
+        @memcpy(self.text_buf[keep..][0..ELLIPSIS.len], ELLIPSIS);
+        self.text_len = keep + ELLIPSIS.len;
+    }
+
+    /// Drops characters from the end, one at a time, until the text plus "…" is at
+    /// most `max_w` wide, so a value wider than the window ends in "…" inside it
+    /// instead of running off the edge. Returns the final text width.
+    fn fitWidth(self: *TooltipHost, m: component.TextMeasure, max_w: f32) f32 {
+        var tw = m.width(self.text(), FONT_SIZE);
+        if (tw <= max_w) return tw;
+        var n = self.text_len;
+        if (std.mem.endsWith(u8, self.text(), ELLIPSIS)) n -= ELLIPSIS.len;
+        // Leave room for the "…" in the buffer.
+        n = platform.utf8Truncate(self.text_buf[0..n], MAX_TEXT - ELLIPSIS.len).len;
+        while (true) {
+            n = component.prevBoundary(self.text_buf[0..n], n);
+            @memcpy(self.text_buf[n..][0..ELLIPSIS.len], ELLIPSIS);
+            self.text_len = n + ELLIPSIS.len;
+            tw = m.width(self.text(), FONT_SIZE);
+            if (tw <= max_w or n == 0) return tw;
+        }
+    }
+
     /// Events this observer reacts to: hover to arm/track the dwell, and
     /// leave/press/scroll to dismiss. `onObserver` delivers every routed event,
     /// so this filter — which used to live in the router as `isTooltipRelevant`
@@ -113,10 +153,7 @@ pub const TooltipHost = struct {
         if (std.mem.eql(u8, ev.name, "mouse_enter")) {
             if (ev.node_id != 0) {
                 if (store.getModifier(ev.node_id, .tooltip)) |mod| {
-                    const t = mod.string;
-                    const n = @min(t.len, MAX_TEXT);
-                    @memcpy(self.text_buf[0..n], t[0..n]);
-                    self.text_len = n;
+                    self.setText(mod.string);
                     self.pending_node = ev.node_id;
                     self.dwell = 0;
                     self.hide(); // hide any tooltip from a previous node until re-dwell
@@ -150,12 +187,6 @@ pub const TooltipHost = struct {
         const registry = self.registry orelse return;
         const node = registry.getNode(self.pending_node) orelse return;
 
-        const tw: f32 = if (self.measure) |m| m.width(self.text(), FONT_SIZE) else @as(f32, @floatFromInt(self.text_len)) * 7.0;
-        // Round the text up to whole pixels: measuring and drawing can disagree by a
-        // fraction (snapping, DPI), and a box a hair too narrow wraps or clips the last glyph.
-        self.panel_w = @ceil(tw) + WRAP_SLACK + 2 * (PAD_X + BORDER);
-        self.panel_h = @ceil(text_mod.lineHeight(FONT_SIZE)) + 2 * (PAD_Y + BORDER);
-
         // Anchor below-left of the node, then clamp/flip so the panel never runs off
         // the window (the same off-screen-panel class of bug other floating widgets
         // have hit — solved once here rather than per call site).
@@ -164,6 +195,15 @@ pub const TooltipHost = struct {
         const win = registry.getNode(0);
         const win_w: f32 = if (win) |w| (if (w.geometry.width > 0) w.geometry.width else std.math.floatMax(f32)) else std.math.floatMax(f32);
         const win_h: f32 = if (win) |w| (if (w.geometry.height > 0) w.geometry.height else std.math.floatMax(f32)) else std.math.floatMax(f32);
+
+        // One line, cut to the window width (ending in "…") when it is wider.
+        const chrome = WRAP_SLACK + 2 * (PAD_X + BORDER);
+        const max_tw = win_w - chrome - 2 * EDGE;
+        const tw: f32 = if (self.measure) |m| self.fitWidth(m, max_tw) else @as(f32, @floatFromInt(self.text_len)) * 7.0;
+        // Round the text up to whole pixels: measuring and drawing can disagree by a
+        // fraction (snapping, DPI), and a box a hair too narrow wraps or clips the last glyph.
+        self.panel_w = @ceil(tw) + chrome;
+        self.panel_h = @ceil(text_mod.lineHeight(FONT_SIZE)) + 2 * (PAD_Y + BORDER);
 
         var x = node.geometry.x;
         var y = node.geometry.y + node.geometry.height + 4;
@@ -475,4 +515,56 @@ test "Tooltip text fits inside the panel's content box (border included)" {
     try testing.expect(txt.y >= panel.y + inset_y - eps);
     try testing.expect(txt.x + txt.width <= panel.x + inset_x + content_w + eps);
     try testing.expect(txt.y + txt.height <= panel.y + inset_y + content_h + eps);
+}
+
+test "Tooltip text over MAX_TEXT is cut on a character boundary and ends in an ellipsis" {
+    var host: TooltipHost = .{};
+    // 252 ASCII bytes, then a 2-byte "ñ" at 252..253: the ellipsis budget
+    // (MAX_TEXT - 3 = 253) would cut it in half, so it must be dropped whole.
+    var src: [300]u8 = undefined;
+    @memset(src[0..252], 'a');
+    @memcpy(src[252..254], "\u{00f1}"); // bytes 252..253: cut at 253 would split it
+    @memset(src[254..], 'b');
+    host.setText(&src);
+    const t = host.text();
+    try testing.expect(t.len <= MAX_TEXT);
+    try testing.expect(std.unicode.utf8ValidateSlice(t));
+    try testing.expect(std.mem.endsWith(u8, t, ELLIPSIS));
+    try testing.expectEqualStrings(src[0..252], t[0 .. t.len - ELLIPSIS.len]);
+
+    // Short text: copied whole, no ellipsis.
+    host.setText("x = 42");
+    try testing.expectEqualStrings("x = 42", host.text());
+    // Exactly MAX_TEXT: kept whole.
+    @memset(src[0..MAX_TEXT], 'c');
+    host.setText(src[0..MAX_TEXT]);
+    try testing.expectEqual(@as(usize, MAX_TEXT), host.text().len);
+}
+
+test "Tooltip wider than the window is cut to fit it, ending in an ellipsis" {
+    var env = TestEnv.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    const h = try mountHostAndTarget(&env);
+    h.host.measure = .{ .ctx = @ptrCast(&ts_mod.text_dummy), .measureFn = ts_mod.mockMeasure }; // 10 px/byte
+    env.registry.getNode(0).?.geometry = .{ .x = 0, .y = 0, .width = 200, .height = 300 };
+    var long_buf: [120]u8 = undefined; // 60 × "ñ": 120 bytes, 1200 px, far wider than the window
+    var i: usize = 0;
+    while (i < long_buf.len) : (i += 2) @memcpy(long_buf[i..][0..2], "\u{00f1}");
+    const long: []const u8 = &long_buf;
+    try env.store.setModifier(h.target, .tooltip, .{ .string = try env.store.stringAllocator().dupe(u8, long) });
+
+    _ = env.router.route(.{ .name = "mouse_enter", .id = "", .node_id = h.target });
+    tick(&env, DWELL_TICKS + 2);
+
+    try testing.expect(h.host.showing);
+    const shown = env.store.getTextContent(h.host.text_id).?;
+    try testing.expect(std.unicode.utf8ValidateSlice(shown));
+    try testing.expect(std.mem.endsWith(u8, shown, ELLIPSIS));
+    try testing.expect(std.mem.startsWith(u8, long, shown[0 .. shown.len - ELLIPSIS.len]));
+    // The panel fits the window with its edge gap and stays inside it.
+    const w = env.store.getLayout(h.host.panel_id, .width).?.dimension.value;
+    const x = env.store.getLayout(h.host.panel_id, .left).?.dimension.value;
+    try testing.expect(w <= 200 - 2 * EDGE);
+    try testing.expect(x >= 0 and x + w <= 200);
 }
