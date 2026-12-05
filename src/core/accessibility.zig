@@ -191,6 +191,18 @@ pub fn stateFlag(store: *const props.PropertyStore, node_id: reg.NodeId, key: pr
     return store.modifierFlag(node_id, key);
 }
 
+/// A positive integer accessibility value (`a11y_level`, `a11y_pos_in_set`,
+/// `a11y_set_size`), or null when absent, non-numeric, non-finite or `< 1`.
+pub fn positiveInt(store: *const props.PropertyStore, node_id: reg.NodeId, key: props.ModifierKey) ?i32 {
+    const v = store.getModifier(node_id, key) orelse return null;
+    const n = switch (v) {
+        .number => |x| x,
+        else => return null,
+    };
+    if (!std.math.isFinite(n) or n < 1 or n >= 2147483648.0) return null; // 2^31: first value past i32
+    return @intFromFloat(@floor(n));
+}
+
 /// Escapes the few JSON-significant characters in an accessible name (names are
 /// arbitrary user text). Writes into `out`, returning the written slice.
 fn jsonEscape(out: []u8, s: []const u8) []const u8 {

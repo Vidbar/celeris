@@ -129,10 +129,20 @@ pub const Harness = struct {
         return n;
     }
 
-    /// `solve` followed by `deliverResizes` — one frame as the observer sees it.
+    /// One frame as the engine runs it (`c_api.settleResizes`): solve, deliver
+    /// the size changes, and if a handler dirtied layout, solve once more and
+    /// deliver again. The geometry afterwards is what that frame presents.
+    /// Returns how many resizes were delivered.
     pub fn frame(self: *Harness, root: reg.NodeId, w: f32, h: f32) !usize {
         self.solve(root, w, h);
-        return self.deliverResizes();
+        self.registry.global_layout_dirty = false;
+        var n = try self.deliverResizes();
+        if (self.registry.global_layout_dirty) {
+            self.solve(root, w, h);
+            self.registry.global_layout_dirty = false;
+            n += try self.deliverResizes();
+        }
+        return n;
     }
 
     /// Resolved geometry of `id` after `solve` — all zeroes if the node is gone.

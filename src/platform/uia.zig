@@ -269,6 +269,11 @@ pub const UIA_IsEnabledPropertyId: i32 = 30010;
 pub const UIA_AutomationIdPropertyId: i32 = 30011;
 pub const UIA_IsControlElementPropertyId: i32 = 30016;
 pub const UIA_IsContentElementPropertyId: i32 = 30017;
+/// Windows 10 1703+: position/size of the logical set and hierarchy level, for
+/// items of virtualized lists/trees whose siblings are not all in the DOM.
+pub const UIA_PositionInSetPropertyId: i32 = 30152;
+pub const UIA_SizeOfSetPropertyId: i32 = 30153;
+pub const UIA_LevelPropertyId: i32 = 30154;
 
 // UIA ControlType IDs (UIAutomationClient.h). Kept in sync with the ARIA roles
 // that a11y.accessibleRole emits, so a widget maps to its real UIA type instead
@@ -420,6 +425,17 @@ pub fn roleSupportsSelectionItem(role: []const u8) bool {
     const roles = [_][]const u8{ "radio", "option", "tab", "tabitem", "treeitem", "cell" };
     for (roles) |r| if (std.mem.eql(u8, role, r)) return true;
     return false;
+}
+
+/// The modifier that answers a UIA position property (PositionInSet, SizeOfSet,
+/// Level), or null for any other property id.
+pub fn positionKey(property_id: i32) ?props.ModifierKey {
+    return switch (property_id) {
+        UIA_PositionInSetPropertyId => .a11y_pos_in_set,
+        UIA_SizeOfSetPropertyId => .a11y_set_size,
+        UIA_LevelPropertyId => .a11y_level,
+        else => null,
+    };
 }
 
 /// Maps an ARIA role name (as produced by a11y.accessibleRole) to its UIA
@@ -777,6 +793,16 @@ pub const CelerisUiaProvider = struct {
             const is_control = a11y.isControlElement(self.registry, self.store, self.node_id);
             pRetVal.vt = VT_BOOL;
             pRetVal.u.boolVal = if (is_control) -1 else 0;
+        } else if (positionKey(propertyId)) |key| {
+            // Set by virtualized widgets (TreeView rows): the DOM holds only the
+            // rows in view, so the client cannot count siblings itself. Left
+            // empty when unset, and UIA then derives what it can.
+            if (!self.is_root) {
+                if (a11y.positiveInt(self.store, self.node_id, key)) |v| {
+                    pRetVal.vt = VT_I4;
+                    pRetVal.u.lVal = v;
+                }
+            }
         }
         return S_OK;
     }

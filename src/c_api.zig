@@ -1844,13 +1844,33 @@ fn nextClickCount(prev_count: u32, dt_ms: i64, dist_sq: f32) u32 {
     return 1;
 }
 
+/// After a frame's layout solve, delivers its size changes and, when a handler
+/// dirtied layout (a virtualized list growing its window, a tree re-applying
+/// ensure-visible), solves once more — so the frame about to be presented already
+/// shows the reaction instead of one stale frame (blank rows on maximize, a
+/// bounce when shrinking). Capped at one extra solve: the second solve's changes
+/// are delivered too, but what their handlers dirty lands next frame, so a
+/// size↔content feedback loop still advances one frame at a time.
+fn settleResizes(engine: *EngineState, w: f32, h: f32) void {
+    if (engine.registry.resize_observers.items.len == 0) return;
+    const z = prof.zoneNamed("layout.settle");
+    defer z.end();
+    emitResizes(engine);
+    if (!engine.registry.global_layout_dirty) return;
+    if (engine.registry.nodes.items.len == 0) return;
+    const root_id = engine.registry.nodes.items[0].id;
+    var flex = layout_mod.LayoutEngine.init(&engine.registry, &engine.store, if (engine.atlas) |*a| a else null);
+    flex.solve(root_id, 0, 0, w, h);
+    engine.registry.global_layout_dirty = false;
+    engine.registry.global_render_dirty = true;
+    emitResizes(engine);
+}
+
 /// Reports every `on_resize`-observed node whose solved size changed in the last
-/// solve. Called after `bakeAndRender`, never inside the solve: a handler may
-/// rebuild or remove nodes, and that must land in the *next* frame's solve rather
-/// than leave this frame's bake with unsolved geometry. Each node reports at most
-/// once per solve, so a size↔content feedback loop advances one frame at a time
-/// instead of spinning. Changes are collected first because delivery can mutate
-/// the observer list.
+/// solve. Called between solves (`settleResizes`) or after `bakeAndRender`, never
+/// inside a solve: a handler may rebuild or remove nodes, and that must land in a
+/// later solve. Each node reports at most once per solve. Changes are collected
+/// first because delivery can mutate the observer list.
 fn emitResizes(engine: *EngineState) void {
     if (engine.registry.resize_observers.items.len == 0) return;
     const gpa = engine.registry.allocator;
@@ -2440,6 +2460,8 @@ fn liveResizeCallback(handle: platform_mod.NativeWindowHandle, width: u32, heigh
         var flex = layout_mod.LayoutEngine.init(&engine.registry, &engine.store, if (engine.atlas) |*a| a else null);
         // Layout is in logical pixels (the surface is physical = logical × scale).
         flex.solve(root_id, 0, 0, @floatFromInt(logical_w), @floatFromInt(logical_h));
+        engine.registry.global_layout_dirty = false;
+        settleResizes(engine, @floatFromInt(logical_w), @floatFromInt(logical_h));
     }
 
     bakeAndRender(engine, true) catch return;
@@ -2601,6 +2623,7 @@ pub export fn celeris_start_loop() i32 {
                     flex.solve(root_id, 0, 0, @floatFromInt(engine.renderer.width), @floatFromInt(engine.renderer.height));
                     lz.end();
                     engine.registry.global_layout_dirty = false;
+                    settleResizes(engine, @floatFromInt(engine.renderer.width), @floatFromInt(engine.renderer.height));
                     if (profile) {
                         const dt = nowNs() - lt0;
                         prof_layouts += 1;
@@ -2636,9 +2659,11 @@ pub export fn celeris_start_loop() i32 {
             rendered_any = true;
             resolvePendingFocus(engine);
             syncAltCapture(engine);
-            // After the frame is on screen: report size changes from this frame's
-            // solve. A handler's writes dirty layout, and `rendered_any` keeps the
-            // loop from blocking, so the reaction lands next frame.
+            // After the frame is on screen: report size changes not yet delivered
+            // (`settleResizes` already handled this frame's solves; this catches a
+            // solve made outside the loop). A handler's writes dirty layout, and
+            // `rendered_any` keeps the loop from blocking, so the reaction lands
+            // next frame.
             emitResizes(engine);
             if (profile) {
                 const dt = nowNs() - rt0;

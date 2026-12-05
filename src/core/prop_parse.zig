@@ -86,6 +86,7 @@ pub fn modifierKind(key: props.ModifierKey) Kind {
         .disabled, .checked, .expanded, .readonly => .boolean,
         .overflow_hidden, .pointer_events_none, .no_drag, .captures_tab, .captures_alt, .no_focus_ring, .no_focus_on_click, .hover_within => .flag,
         .virtual_focus_target => .node_ref,
+        .a11y_level, .a11y_pos_in_set, .a11y_set_size => .number,
         else => .string,
     };
 }

@@ -981,6 +981,16 @@ pub const UIBuilder = struct {
         try self.store.setModifier(id, .expanded, .{ .boolean = value });
     }
 
+    /// Where an item sits in its logical set, for items of a virtualized list
+    /// or tree whose siblings are not all built: `level` (1 = top), `pos`
+    /// (1-based) and `size` of its sibling set. Read by UIA as Level,
+    /// PositionInSet and SizeOfSet. See `ModifierKey.a11y_level`.
+    pub fn a11yPosition(self: *UIBuilder, id: NodeId, level: usize, pos: usize, size: usize) !void {
+        try self.store.setModifier(id, .a11y_level, .{ .number = @floatFromInt(level) });
+        try self.store.setModifier(id, .a11y_pos_in_set, .{ .number = @floatFromInt(pos) });
+        try self.store.setModifier(id, .a11y_set_size, .{ .number = @floatFromInt(size) });
+    }
+
     /// Sets the hover cursor for this node: "pointer", "text", "resize_ew",
     /// "resize_ns", or "default".
     pub fn cursor(self: *UIBuilder, id: NodeId, kind: []const u8) !void {

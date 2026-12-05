@@ -251,6 +251,21 @@ pub const ModifierKey = enum {
     /// ancestor is not "inside". Without `hoverable` it does nothing (there is
     /// no action id to deliver to). Value: `.number = 1`.
     hover_within,
+    /// Accessibility: the node's depth in a hierarchy, 1-based (ARIA
+    /// `aria-level`, UIA `Level`). For items of a virtualized tree or list,
+    /// where the DOM holds only the rows in view, so a screen reader cannot
+    /// derive it from the node tree. Value: `.number`; absent or `< 1` = not
+    /// exposed.
+    a11y_level,
+    /// Accessibility: the node's 1-based position among its siblings in the
+    /// logical set (ARIA `aria-posinset`, UIA `PositionInSet`). With a
+    /// virtualized widget the siblings in view are not the whole set. Value:
+    /// `.number`; absent or `< 1` = not exposed.
+    a11y_pos_in_set,
+    /// Accessibility: the size of the logical set the node belongs to (ARIA
+    /// `aria-setsize`, UIA `SizeOfSet`), counting the siblings not in the DOM.
+    /// Value: `.number`; absent or `< 1` = not exposed.
+    a11y_set_size,
 };
 
 const layout_count = @typeInfo(LayoutKey).@"enum".field_names.len;

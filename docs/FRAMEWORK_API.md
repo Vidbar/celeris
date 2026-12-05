@@ -901,8 +901,8 @@ fn onFilterChanged(self: *MyApp, ev: fw.events.Event) void {
 
 `.on_resize = ctx.handler(self, onResize)` on a box (or `ctx.onResize(id, h)` for a node opened with the raw builder) reports the node's **solved border-box size** in `ev.width` / `ev.height` (logical px). The equivalent of the web's `ResizeObserver`.
 
-- **When.** After every rendered frame whose layout solve changed the node's size by ≥ 0.5px, and **once after the first solve** — so a widget that needs its real size (a virtualizer, a canvas) gets it without polling and without `measuredSize`'s first-build `null`.
-- **Never inside the solve.** The engine collects changes after the frame is on screen; whatever the handler writes lands in the next frame. A node reports at most once per solve.
+- **When.** After every layout solve that changed the node's size by ≥ 0.5px, and **once after the first solve** — so a widget that needs its real size (a virtualizer, a canvas) gets it without polling and without `measuredSize`'s first-build `null`.
+- **Before the frame is presented.** The engine solves, delivers the size changes, and if a handler dirtied layout (a virtualizer materializing the rows that now fit) solves once more and delivers again, then renders. So the frame that shows the new size already shows what the handlers built for it — no frame with blank rows. Never inside the solve itself; a node reports at most once per solve. Changes from that second pass that dirty layout again land in the next frame (no unbounded loop).
 - **Observe a node whose size is imposed** (`pct`, `fill`, `grow`), not one that hugs content the handler itself changes — that loop would advance one frame per round trip. Observing a hug-sized node is fine when the handler doesn't affect its size (`ScrollView` observes its content wrapper only to update the thumb).
 - **Rebuilds.** Re-applying the same handler reports nothing new; binding a different receiver to the same node re-reports the current size to it. A removed node stops reporting.
 - `VirtualList(.fill = true)`, `VirtualGrid(.fill = true)` and `ScrollView` use it: growing the window materializes the rows that now fit and re-clamps the scroll, with no wheel event. `viewport_height`/`viewport_width` remain as the frame-0 estimate.
@@ -1903,6 +1903,12 @@ these primitives when building your own widget or an escape-hatch layout.
   Use `.{ .number = -1 }` for "nothing highlighted" (there is no way to remove a single
   modifier); the ring then falls back to the container. A target that no longer exists
   or has zero size also falls back. `Menu` works this way.
+- **Position in a set (`b.a11yPosition(item, level, pos, size)`).** A virtualized list or
+  tree builds only the rows in view, so a screen reader cannot count an item's siblings
+  itself. Set the item's `level` (1 = top), 1-based `pos` and its sibling-set `size` from
+  the full data; UIA reads them as Level, PositionInSet and SizeOfSet ("40 of 150, level
+  2"). The modifiers are `a11y_level`, `a11y_pos_in_set`, `a11y_set_size`, also settable
+  as strings through the C-ABI; a value below 1 means not set.
 - **Focus scopes (`b.focus_scope`).** An overlay that should trap Tab — a dialog, a
   popup menu — copies `b.focus_scope` (a `?FocusScopeHooks`; `null` in tests and
   headless runs) during `build`. When it opens it calls `fs.push(panel, origin)`: Tab
@@ -2014,8 +2020,12 @@ branches, and selected state via the `.checked` flag. Because `treeitem` is in t
 above, every row automatically carries **ExpandCollapse** and **SelectionItem**: a UIA
 client can navigate the rows, read their names, hear expanded/selected state, and expand
 or select a row programmatically — all through the same click path the mouse uses.
-(Still not exposed: an explicit depth `level` / parent-child relationship — hierarchy is
-conveyed only by visual indentation.) Follow the same pattern for any custom container
+Each row also carries its level, position and set size from the whole tree
+(`a11yPosition`), so a virtualized tree reads "40 of 150, level 2" although only the rows
+in view exist. Real focus stays on the root, which owns the keys; its
+`virtual_focus_target` names the focused row, so UIA reports focus on that treeitem
+(cleared to -1 while that row is scrolled out of the window). The root has `noFocusRing`:
+the rows draw their own focus outline. Follow the same pattern for any custom container
 that should be navigable.
 
 **Worked example — a key/value list.** See the property-panel recipe above: a bare box

@@ -11,7 +11,21 @@ listed here as well.
 
 ## Unreleased
 
-No C-ABI change.
+No C-ABI surface change: three new modifier strings, `a11y_level`, `a11y_pos_in_set` and
+`a11y_set_size`, go through the existing modifier setters.
+
+- **`on_resize` lands before the frame is presented.** The engine now solves, delivers
+  size changes, and when a handler dirtied layout solves once more and delivers again
+  before rendering (also during a live window resize). A `.fill` VirtualList, VirtualGrid
+  or virtualized TreeView no longer presents one frame with blank rows after a resize.
+  The extra solve runs only on frames where an `on_resize` handler changed layout.
+  `Harness.frame` runs the same order in tests.
+- **TreeView: virtualized rows are exposed to UIA.** Each row carries its level, position
+  and sibling-set size from the whole tree (UIA Level, PositionInSet, SizeOfSet, read from
+  the new `UIBuilder.a11yPosition`), and the root's `virtual_focus_target` names the
+  focused row, so a screen reader hears the focused treeitem and "40 of 150, level 2"
+  even though only the rows in view are built. The tree root no longer paints the
+  generic focus ring; the rows already draw their own focus outline.
 
 - **BREAKING — TreeView: the viewport height is a signal.** `TreeView.viewport_height: f32`
   is replaced by `TreeView.viewport_h: ?*Signal(f32)`, read reactively. Share it with the
