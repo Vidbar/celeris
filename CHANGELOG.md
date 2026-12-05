@@ -21,13 +21,17 @@ No C-ABI change.
   ScrollView writes, or for a fixed height, a `Signal(f32)` holding that height.
 - **TreeView resize behaviour.** A selection or `reveal` made before the first layout is
   scrolled into view once the height is known (a pending `reveal` is no longer consumed
-  with no effect). On a resize, a selected row that was fully visible stays visible; a
-  selection the user scrolled away from is left alone. A resize that changes how many
-  rows fit re-materializes the window, so a growing panel shows no blank rows.
+  with no effect). On a resize the tree follows the keyboard-focused row (the selection
+  unless a right click moved the focus outline): if any part of it showed, it stays in
+  view, so the focus outline is never pushed out of sight (WCAG 2.4.11). A row the user
+  scrolled away from is left alone. A resize that changes how many rows fit
+  re-materializes the window, so a growing panel shows no blank rows.
 - **Fix: TreeView inside a ScrollView measured 0 px tall.** The tree root used
   `height: 100%`, which resolved to 0 inside the view's hugging content, so the
-  ScrollView clamped the scroll against its `content_height` estimate. The root now uses
-  `min-height: 100%`: it still fills a definite pane and grows with its rows.
+  ScrollView clamped the scroll against its `content_height` estimate. The root now grows
+  with its rows and is at least as tall as its slot: the viewport height with the scroll
+  bridge, otherwise `min-height: 100%` of the pane. In a short tree the empty area under
+  the rows stays the tree's.
 
 ## 0.16.0 — 2026-12-03
 

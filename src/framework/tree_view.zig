@@ -576,21 +576,34 @@ pub const TreeView = struct {
         return null;
     }
 
-    /// Whether row `id` lies wholly inside a viewport of height `h` at the
-    /// current offset.
-    fn rowFullyVisible(self: *const TreeView, id: usize, h: f32) bool {
+    /// Whether any part of row `id` shows in a viewport of height `h` at the
+    /// current offset. A row cut by the edge counts: under magnification the
+    /// active row often is, and it must not vanish on a resize.
+    fn rowShown(self: *const TreeView, id: usize, h: f32) bool {
         const so = self.scroll_offset orelse return false;
         const i = self.flatIndex(id) orelse return false;
         const row_top = @as(f32, @floatFromInt(i)) * self.rowH();
         const off = so.peek();
-        return row_top >= -off and row_top + self.rowH() <= -off + h;
+        return row_top + self.rowH() > -off and row_top < -off + h;
     }
 
-    /// The viewport effect: subscribes to `viewport_h` only. When the height first
-    /// becomes known it performs the ensure-visible the first paint could not
-    /// (a selection made before the first solve); on later resizes it keeps a
-    /// selection that was visible at the old height visible at the new one. A
-    /// selection the user scrolled away from stays where it is.
+    /// Keeps the root at least as tall as the viewport, so in a short tree the
+    /// empty area under the rows is still the tree's (clicks, background).
+    fn fitRootToViewport(self: *TreeView, h: f32) void {
+        const store = self.store orelse return;
+        const registry = store.registry orelse return;
+        if (self.root_id == reg.NULL_NODE) return;
+        store.setLayout(self.root_id, .min_height, .{ .dimension = .{ .value = h, .unit = .px } }) catch return;
+        registry.markLayoutDirty(self.root_id);
+    }
+
+    /// The viewport effect: subscribes to `viewport_h` only. It follows the
+    /// keyboard cursor row (`focusedNode`, which is the selection unless a right
+    /// click moved the cursor away from it), so the focus outline is never pushed
+    /// out of view. When the height first becomes known it performs the
+    /// ensure-visible the first paint could not (a selection made before the first
+    /// solve); on later resizes it keeps the row in view if any part of it showed
+    /// at the old height. A row the user scrolled away from stays where it is.
     fn onViewportH(self: *TreeView) void {
         const vh = self.viewport_h orelse return;
         const h = vh.get();
@@ -599,8 +612,9 @@ pub const TreeView = struct {
         const old = self.last_vp_h;
         self.last_vp_h = h;
         if (h <= 0 or h == old) return;
-        const id = self.selSig().peek() orelse return;
-        if (old <= 0 or self.rowFullyVisible(id, old)) self.ensureRowVisible(id);
+        self.fitRootToViewport(h);
+        const id = self.focusedNode() orelse return;
+        if (old <= 0 or self.rowShown(id, old)) self.ensureRowVisible(id);
     }
 
     /// Keyboard navigation, delivered to the focused tree root (the engine
@@ -856,10 +870,17 @@ pub const TreeView = struct {
         const root = try b.openNodeKeyed(.box, null);
         self.root_id = root;
         try b.width(root, 100, .percent);
-        // At least the slot's height (a definite pane fills with the background),
-        // but never less than the rows: inside a hugging ScrollView content a fixed
-        // 100% resolved to 0, so the view clamped against a guessed content height.
-        try b.minHeight(root, 100, .percent);
+        // At least the slot's height (the background and the empty area under the
+        // rows stay the tree's), but never less than the rows. A fixed 100% inside
+        // a hugging ScrollView content resolved to 0, so the view clamped against
+        // a guessed content height. With the scroll bridge the slot is the
+        // viewport, whose height `viewport_h` carries (kept current by
+        // `onViewportH`); standalone, the parent pane.
+        if (self.virtualized() and self.vpH() > 0) {
+            try b.minHeight(root, self.vpH(), .px);
+        } else {
+            try b.minHeight(root, 100, .percent);
+        }
         try b.flexColumn(root);
         // With columns the tree is at least as wide as they are; wider than the
         // view, it overflows and the hosting ScrollView (`offset_x`) scrolls it.
@@ -3339,6 +3360,7 @@ const FillTreeHost = struct {
     offset: *signals.Signal(f32),
     vh: *signals.Signal(f32),
     reveal: ?*signals.Signal(?usize) = null,
+    data_rev: ?*signals.Signal(u32) = null,
     box: reg.NodeId = reg.NULL_NODE,
 
     pub fn build(self: *FillTreeHost, ctx: *component.BuildContext) !void {
@@ -3350,6 +3372,7 @@ const FillTreeHost = struct {
             .scroll_offset = self.offset,
             .viewport_h = self.vh,
             .reveal = self.reveal,
+            .data_rev = self.data_rev,
         });
     }
     pub fn deinit(_: *FillTreeHost) void {}
@@ -3509,4 +3532,167 @@ test "TreeView reveal made before the viewport height is known waits for it" {
     _ = try env.frame(root, 300, 200);
     try expectRowInViewport(&env, tv, sv.viewport_node, 60);
     try expectViewportCovered(&env, tv, sv.viewport_node);
+}
+
+/// Mounts `host`'s tree in a `fill` ScrollView under a 100% root, sharing the
+/// host's offset + viewport signals. Returns the root, the view and the tree.
+fn mountFillTree(env: *ts.Harness, host: *FillTreeHost) !struct { root: reg.NodeId, sv: *@import("scroll_view.zig").ScrollView, tv: *TreeView } {
+    const ScrollView = @import("scroll_view.zig").ScrollView;
+    var b = component.UIBuilder.init(&env.registry, &env.store);
+    var ctx = component.BuildContext{ .builder = &b, .router = &env.router, .mounts = &env.mounts };
+    const root = try b.openNodeKeyed(.box, null);
+    try b.width(root, 100, .percent);
+    try b.height(root, 100, .percent);
+    try ctx.mountOwned(ScrollView, .{
+        .fill = true,
+        .offset = host.offset,
+        .viewport_h = host.vh,
+        .content = component.childOf(FillTreeHost, host),
+    });
+    b.close();
+    const sv: *ScrollView = @ptrCast(@alignCast(env.mounts.get(env.registry.getNode(root).?.first_child).?.component_ptr));
+    return .{ .root = root, .sv = sv, .tv = host.tree(env) };
+}
+
+/// The signals and data a fill-tree test owns (declared before the harness, so
+/// the tree's teardown unsubscribes while they are alive).
+const FillState = struct {
+    offset: signals.Signal(f32),
+    vh: signals.Signal(f32),
+    selected: signals.Signal(?usize),
+    reveal: signals.Signal(?usize),
+    rev: signals.Signal(u32),
+    roots: std.array_list.Managed(TreeNode),
+
+    fn init(self: *FillState, a: std.mem.Allocator, rows: usize) !void {
+        self.* = .{
+            .offset = signals.Signal(f32).init(a, 0),
+            .vh = signals.Signal(f32).init(a, 0),
+            .selected = signals.Signal(?usize).init(a, null),
+            .reveal = signals.Signal(?usize).init(a, null),
+            .rev = signals.Signal(u32).init(a, 0),
+            .roots = std.array_list.Managed(TreeNode).init(a),
+        };
+        for (0..rows) |k| try self.roots.append(leaf(a, k, "row"));
+    }
+    fn deinit(self: *FillState) void {
+        for (self.roots.items) |*n| deinitNode(n);
+        self.roots.deinit();
+        self.rev.deinit();
+        self.reveal.deinit();
+        self.selected.deinit();
+        self.vh.deinit();
+        self.offset.deinit();
+    }
+    fn host(self: *FillState) FillTreeHost {
+        return .{ .roots = &self.roots, .selected = &self.selected, .offset = &self.offset, .vh = &self.vh, .reveal = &self.reveal, .data_rev = &self.rev };
+    }
+};
+
+test "TreeView resize follows the keyboard-focused row, not just the selection" {
+    var s: FillState = undefined;
+    try s.init(testing.allocator, 200);
+    defer s.deinit();
+    var env = ts.Harness.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var host = s.host();
+    const m = try mountFillTree(&env, &host);
+
+    _ = try env.frame(m.root, 300, 400);
+    s.selected.set(2);
+    m.tv.setFocusRow(15); // a right click moved the cursor off the selection
+    try testing.expectEqual(@as(?usize, 15), m.tv.focusedNode());
+    _ = try env.frame(m.root, 300, 400);
+
+    // Shrink to 150px (rows 0..6): the focus outline's row stays in view.
+    _ = try env.frame(m.root, 300, 150);
+    _ = try env.frame(m.root, 300, 150);
+    try expectRowInViewport(&env, m.tv, m.sv.viewport_node, 15);
+    try expectViewportCovered(&env, m.tv, m.sv.viewport_node);
+}
+
+test "TreeView resize keeps a row that was only partly visible in view" {
+    var s: FillState = undefined;
+    try s.init(testing.allocator, 200);
+    defer s.deinit();
+    var env = ts.Harness.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var host = s.host();
+    const m = try mountFillTree(&env, &host);
+
+    _ = try env.frame(m.root, 300, 400);
+    s.selected.set(18);
+    // The user nudges the view: row 18 (396..418 in content) now shows only its
+    // top 9px at the bottom edge of the 400px viewport.
+    s.offset.set(-5);
+    _ = try env.frame(m.root, 300, 400);
+    try testing.expect(m.tv.rowShown(18, 400) and !m.tv.rowShown(18, 380));
+
+    _ = try env.frame(m.root, 300, 150);
+    _ = try env.frame(m.root, 300, 150);
+    try expectRowInViewport(&env, m.tv, m.sv.viewport_node, 18);
+}
+
+test "TreeView pending reveal whose row vanished in a data swap is consumed without scrolling" {
+    var s: FillState = undefined;
+    try s.init(testing.allocator, 100);
+    defer s.deinit();
+    var env = ts.Harness.init(testing.allocator);
+    defer env.deinit();
+    env.wire();
+    var host = s.host();
+    const m = try mountFillTree(&env, &host);
+
+    s.reveal.set(60); // before the height is known: pending
+    // The data shrinks to 30 rows before the first layout.
+    while (s.roots.items.len > 30) {
+        var n = s.roots.pop().?;
+        deinitNode(&n);
+    }
+    s.rev.set(1);
+    try testing.expectEqual(@as(?usize, 60), s.reveal.peek());
+
+    _ = try env.frame(m.root, 300, 200);
+    try testing.expectEqual(@as(?usize, null), s.reveal.peek());
+    try testing.expectApproxEqAbs(@as(f32, 0), s.offset.peek(), 0.001);
+    _ = try env.frame(m.root, 300, 200);
+    try expectViewportCovered(&env, m.tv, m.sv.viewport_node);
+}
+
+test "TreeView root in a fill ScrollView: fills a tall pane (empty area stays the tree's), grows with long content" {
+    // Short tree in a tall pane: the root still covers the whole viewport, so a
+    // click under the last row lands on the tree (deselect / context menu).
+    {
+        var s: FillState = undefined;
+        try s.init(testing.allocator, 5);
+        defer s.deinit();
+        var env = ts.Harness.init(testing.allocator);
+        defer env.deinit();
+        env.wire();
+        var host = s.host();
+        const m = try mountFillTree(&env, &host);
+        _ = try env.frame(m.root, 300, 400);
+        _ = try env.frame(m.root, 300, 400);
+        const vg = env.geom(m.sv.viewport_node);
+        const rg = env.geom(m.tv.root_id);
+        try testing.expectApproxEqAbs(vg.y, rg.y, 0.5);
+        try testing.expect(rg.height >= vg.height - 0.5);
+        try testing.expect(rg.width > 0);
+    }
+    // Long tree: the root measures every row, so the view scrolls the real extent.
+    {
+        var s: FillState = undefined;
+        try s.init(testing.allocator, 100);
+        defer s.deinit();
+        var env = ts.Harness.init(testing.allocator);
+        defer env.deinit();
+        env.wire();
+        var host = s.host();
+        const m = try mountFillTree(&env, &host);
+        _ = try env.frame(m.root, 300, 400);
+        _ = try env.frame(m.root, 300, 400);
+        try testing.expectApproxEqAbs(@as(f32, 100 * 22), env.geom(m.tv.root_id).height, 0.5);
+    }
 }
