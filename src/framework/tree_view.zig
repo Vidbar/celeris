@@ -3396,6 +3396,8 @@ const FillTreeHost = struct {
     vh: *signals.Signal(f32),
     reveal: ?*signals.Signal(?usize) = null,
     data_rev: ?*signals.Signal(u32) = null,
+    columns: []const Column = &.{},
+    content_width: ?*signals.Signal(f32) = null,
     box: reg.NodeId = reg.NULL_NODE,
 
     pub fn build(self: *FillTreeHost, ctx: *component.BuildContext) !void {
@@ -3408,6 +3410,8 @@ const FillTreeHost = struct {
             .viewport_h = self.vh,
             .reveal = self.reveal,
             .data_rev = self.data_rev,
+            .columns = self.columns,
+            .content_width = self.content_width,
         });
     }
     pub fn deinit(_: *FillTreeHost) void {}
@@ -3818,4 +3822,72 @@ test "TreeView virtualized rows expose level/position/size and the focused row t
     scroll_offset.set(-@as(f32, 180) * tv.rowH());
     try testing.expect(!hasRow(tv, 1039));
     try testing.expectEqual(@as(?reg.NodeId, null), store.modifierNodeRef(root, .virtual_focus_target));
+}
+
+test "TreeView with columns in a fill ScrollView: a few rows that fit show no vertical scrollbar" {
+    const ScrollView = @import("scroll_view.zig").ScrollView;
+    const a = testing.allocator;
+    var offset = signals.Signal(f32).init(a, 0);
+    defer offset.deinit();
+    var offset_x = signals.Signal(f32).init(a, 0);
+    defer offset_x.deinit();
+    var cw = signals.Signal(f32).init(a, 0);
+    defer cw.deinit();
+    var vh = signals.Signal(f32).init(a, 0);
+    defer vh.deinit();
+    var selected = signals.Signal(?usize).init(a, null);
+    defer selected.deinit();
+    var w0 = signals.Signal(f32).init(a, 150);
+    defer w0.deinit();
+    var w1 = signals.Signal(f32).init(a, 90);
+    defer w1.deinit();
+    const cols = [_]Column{ .{ .title = "Name", .width = &w0 }, .{ .title = "Value", .width = &w1 } };
+    const cells = [_]Cell{.{ .text = "v" }};
+    var roots = std.array_list.Managed(TreeNode).init(a);
+    defer {
+        for (roots.items) |*n| deinitNode(n);
+        roots.deinit();
+    }
+    for (0..3) |k| {
+        var n = leaf(a, k, "x");
+        n.cells = &cells;
+        try roots.append(n);
+    }
+
+    var env = ts.Harness.init(a);
+    defer env.deinit();
+    env.wire();
+
+    var host = FillTreeHost{ .roots = &roots, .selected = &selected, .offset = &offset, .vh = &vh, .columns = &cols, .content_width = &cw };
+    var b = component.UIBuilder.init(&env.registry, &env.store);
+    var ctx = component.BuildContext{ .builder = &b, .router = &env.router, .mounts = &env.mounts };
+    const root = try b.openNodeKeyed(.box, null);
+    try b.width(root, 100, .percent);
+    try b.height(root, 100, .percent);
+    try ctx.mountOwned(ScrollView, .{
+        .fill = true,
+        .offset = &offset,
+        .offset_x = &offset_x,
+        .content_width = &cw,
+        .content_height = 3 * 22,
+        .viewport_h = &vh,
+        .content = component.childOf(FillTreeHost, &host),
+    });
+    b.close();
+    const sv: *ScrollView = @ptrCast(@alignCast(env.mounts.get(env.registry.getNode(root).?.first_child).?.component_ptr));
+
+    // Wide panel (no horizontal bar) and a narrow one (columns overflow, so a
+    // horizontal bar takes height from the viewport): neither needs a vertical bar.
+    // One frame each, starting narrow: that first frame is the one that showed a
+    // bar (the tree sized itself to the height before the horizontal bar took
+    // its 14px).
+    for ([_][2]f32{ .{ 120, 300 }, .{ 600, 300 }, .{ 120, 200 }, .{ 600, 200 }, .{ 120, 100 } }) |sz| {
+        _ = try env.frame(root, sz[0], sz[1]);
+        try testing.expect(sv.bar_anchor == reg.NULL_NODE);
+        try testing.expectEqual(sz[0] < 240, sv.hbar_anchor != reg.NULL_NODE);
+    }
+    // Still a real scrollbar when the rows do not fit: 3 rows of 22px in 50px.
+    _ = try env.frame(root, 120, 50);
+    _ = try env.frame(root, 120, 50);
+    try testing.expect(sv.bar_anchor != reg.NULL_NODE);
 }

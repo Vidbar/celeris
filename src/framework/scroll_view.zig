@@ -86,7 +86,8 @@ pub const ScrollView = struct {
     /// `offset_x`; null = the content never scrolls horizontally.
     content_width: ?*signals.Signal(f32) = null,
     /// Written by the widget (caller-owned): the viewport's solved height in px,
-    /// updated on every resize (0 until the first solve). Share it with a hosted
+    /// updated on every resize (0 until the first solve), and net of a horizontal
+    /// bar this view is adding or removing in the same frame. Share it with a hosted
     /// `TreeView.viewport_h` so the tree windows its rows and keeps the selection
     /// visible against the real height of a `fill` view in a resizable panel.
     viewport_h: ?*signals.Signal(f32) = null,
@@ -160,9 +161,24 @@ pub const ScrollView = struct {
         self.setScrollClamped(self.offsetSig().peek());
         // Published last, so a hosted tree's ensure-visible sees the re-clamped
         // offset and has the final word on it.
-        if (self.viewport_h) |out| {
-            if (out.peek() != ev.height) out.set(ev.height);
+        self.publishViewportH(ev.height);
+    }
+
+    /// Writes `viewport_h`: the solved height `solved_h`, corrected for a
+    /// horizontal bar that was just added or removed but not laid out yet (its
+    /// slot still has the old height). A hosted tree sizes itself from this
+    /// value; publishing the stale height would make the content one bar taller
+    /// than the viewport and show a vertical bar for content that fits.
+    fn publishViewportH(self: *ScrollView, solved_h: f32) void {
+        const out = self.viewport_h orelse return;
+        var h = solved_h;
+        if (self.registry) |r| {
+            if (r.getNode(self.hbar_slot)) |slot| {
+                const want: f32 = if (self.hasHBar()) SCROLLBAR_WIDTH else 0;
+                h = @max(0, h + slot.geometry.height - want);
+            }
         }
+        if (out.peek() != h) out.set(h);
     }
 
     fn onContentResize(self: *ScrollView, ev: events.Event) void {
@@ -244,6 +260,9 @@ pub const ScrollView = struct {
         buildHBar(self, &ctx) catch {};
         b.close();
         registry.markLayoutDirty(self.hbar_slot);
+        // The viewport is about to lose (or regain) the bar's height.
+        const vh = self.viewport_h_sig.peek();
+        if (vh > 0) self.publishViewportH(vh);
     }
 
     /// The mounted scrollbar (null while the content fits).

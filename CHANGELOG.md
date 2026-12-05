@@ -9,6 +9,17 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **Fix (regression in 0.17.0): vertical scrollbar on content that fits.** In a `.fill`
+  ScrollView with `offset_x` hosting a TreeView with columns, a few rows that fit showed
+  a vertical scrollbar whenever the horizontal one appeared: the view published its
+  height before the horizontal bar took its 14px, and the tree, which is at least that
+  tall, overflowed by the bar. `ScrollView.viewport_h` is now net of a horizontal bar
+  being added or removed in the same frame.
+
 ## 0.17.0 — 2026-12-04
 
 No C-ABI surface change: three new modifier strings, `a11y_level`, `a11y_pos_in_set` and
