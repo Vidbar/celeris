@@ -534,30 +534,33 @@ try ctx.mountOwned(fw.tree_view.TreeView, .{
 });
 ```
 
-**Recipe — scroll a tree to reveal the selected node (element picker + keyboard).** A `TreeView` doesn't know its container `ScrollView`; the bridge is a *shared* offset signal. Pass the same `Signal(f32)` as the ScrollView's `.offset` and the TreeView's `.scroll_offset`, and give the TreeView the viewport height. Whenever the selection changes — by keyboard nav, or by the caller's own `.selected.set(picked)` (the element-picker path) — the tree nudges the shared offset so the selected row stays inside the viewport (offsets are `<= 0`; a row above the window aligns its top, one below aligns its bottom; a row already visible doesn't move). A selection whose row isn't currently visible (an ancestor is collapsed) is left alone.
+**Recipe — scroll a tree to reveal the selected node (element picker + keyboard).** A `TreeView` doesn't know its container `ScrollView`; the bridge is a *shared* offset signal. Pass the same `Signal(f32)` as the ScrollView's `.offset` and the TreeView's `.scroll_offset`, and a second shared `Signal(f32)` as the ScrollView's `.viewport_h` and the TreeView's `.viewport_h`: the ScrollView writes its solved height there on every resize, so a `.fill` view in a resizable panel needs no fixed number. Whenever the selection changes — by keyboard nav, or by the caller's own `.selected.set(picked)` (the element-picker path) — the tree nudges the shared offset so the selected row stays inside the viewport (offsets are `<= 0`; a row above the window aligns its top, one below aligns its bottom; a row already visible doesn't move). A selection whose row isn't currently visible (an ancestor is collapsed) is left alone.
 
 ```zig
-// One shared signal owned by the app (declare before the mount table).
+// Shared signals owned by the app (declare before the mount table).
 tree_scroll: fw.signals.Signal(f32),   // init to 0 in setup
+tree_vh:     fw.signals.Signal(f32),   // init to 0: the ScrollView writes it
 selected:    fw.signals.Signal(?usize),
 
 // In build():
 try ctx.mountOwned(fw.scroll_view.ScrollView, .{
     .fill = true,
     .offset = &self.tree_scroll,
-    .viewport_height = 400,
+    .viewport_h = &self.tree_vh,
     .content = fw.component.childOf(fw.tree_view.TreeView, &self.tree),
 });
 // The hosted TreeView shares the same offset + viewport height:
 //   .roots = &self.tree_roots, .data_rev = &self.tree_rev,
 //   .selected = &self.selected,
-//   .scroll_offset = &self.tree_scroll, .viewport_height = 400,
+//   .scroll_offset = &self.tree_scroll, .viewport_h = &self.tree_vh,
 
 // Element picker: select a node from app code — the tree scrolls to it.
 self.selected.set(picked_node_id);
 ```
 
-**Virtualization (automatic).** Wiring that same scroll bridge (`.scroll_offset` + a positive `.viewport_height`) also makes `TreeView` *windowed*: it materializes only the rows in view (plus a small overdraw) instead of one DOM node per visible tree node, so a fully-expanded tree of thousands of rows stays fluid — scrolling, hover and selection all cost O(window), not O(rows). This is transparent: the props, the `.selected`/`.hovered` signals, keyboard nav and ensure-visible all behave the same (they index the full tree internally). Requirement: rows are a fixed height, so the window math is exact. Omit the scroll bridge and the tree renders every visible row as before (fine for small trees).
+The height is read reactively. A selection made before the first layout (height still 0) is scrolled into view as soon as the ScrollView reports its height. On a later resize, a selected row that was fully visible stays visible; a selection the user scrolled away from is left alone. For a tree with a fixed viewport and no ScrollView to write it, pass a signal holding that height.
+
+**Virtualization (automatic).** Wiring that same scroll bridge (`.scroll_offset` + `.viewport_h`) also makes `TreeView` *windowed*: it materializes only the rows in view (plus a small overdraw) instead of one DOM node per visible tree node, so a fully-expanded tree of thousands of rows stays fluid — scrolling, hover and selection all cost O(window), not O(rows). This is transparent: the props, the `.selected`/`.hovered` signals, keyboard nav and ensure-visible all behave the same (they index the full tree internally). Requirement: rows are a fixed height, so the window math is exact. A resize that changes how many rows fit re-materializes the window, so growing the panel never leaves blank rows. Omit the scroll bridge and the tree renders every visible row as before (fine for small trees).
 
 **TreeView look: metrics and colors.** Rows are always one line: a label that doesn't fit is clipped at the row's right edge (it never wraps, so a narrow, resizable pane keeps every row at the same height). The metrics are props in logical px: `.row_height` (22; raised automatically when `.font_size`/`.text_style` needs a taller line), `.indent` per depth level (14), `.row_padding` (an `EdgeInsets`; `.l` is the space before a top-level caret, 10 by default), and `.icon_gap` between icon and label (4). Colors come from `theme.list` (`fw.theme.ListColors`) and the tree's own `.colors` override, field by field (widget > theme > derived from the base tokens): `text`, `caret`, `icon`, `hover_bg`, `selected_bg`/`selected_text` (the selection while the tree has keyboard focus), `inactive_selected_bg`/`inactive_selected_text` (without focus, dimmer by default), and `focus_outline`. A node's own `TreeNode.icon_color` wins over `icon`, e.g. to tint folders and file types differently. Set `theme.list` once to style every list in the app; use `.colors` for one tree.
 
@@ -575,7 +578,7 @@ try ctx.mountOwned(fw.tree_view.TreeView, .{
 
 **TreeView single-click activation (preview).** With `.activate_on_click = true` a single click on a leaf also fires `on_activate`, with `ev.name == "preview"`; a double click and Enter fire it as `"activate"`. An editor opens the file in a preview tab on `"preview"` and pins it on `"activate"`. A double click fires exactly one `"preview"` and one `"activate"` (the engine's `click` carries the click count in `ev.key_code`, so the second click of a double click is skipped). Branch clicks keep toggling.
 
-**TreeView reveal.** To scroll a node's row into view from app code (e.g. highlight the active editor's file when the user switches tabs) without changing the selection, pass a caller-owned `.reveal = &self.reveal` (`Signal(?usize)`) and write a node id to it. The tree scrolls the minimum needed (a visible row stays put) and writes `null` back. It needs the scroll bridge (`.scroll_offset` + `.viewport_height`), and the row must be visible: with `.controlled_expansion`, expand the ancestors in your model and bump `data_rev` first. To reveal *and* select, just set `.selected`: selection already keeps its row visible.
+**TreeView reveal.** To scroll a node's row into view from app code (e.g. highlight the active editor's file when the user switches tabs) without changing the selection, pass a caller-owned `.reveal = &self.reveal` (`Signal(?usize)`) and write a node id to it. The tree scrolls the minimum needed (a visible row stays put) and writes `null` back. It needs the scroll bridge (`.scroll_offset` + `.viewport_h`); a request written before the height is known waits for it. The row must be visible: with `.controlled_expansion`, expand the ancestors in your model and bump `data_rev` first. To reveal *and* select, just set `.selected`: selection already keeps its row visible.
 
 **TreeView context menu.** `.on_context_menu` fires (`ev.name == "context_menu"`) on a right click on a row, with `ev.item_id` = the node and `ev.x`/`ev.y` = the pointer in window coordinates, so a menu opens with `menu.popupWindow(ev.x, ev.y, .pointer)`. A right click on empty space delivers `ev.item_id == null`. Shift+F10 and the menu key open it for the focused row, anchored at the row's bottom-left. The right click focuses the tree and moves the focused row but keeps the selection, as desktop IDEs do (the menu acts on the clicked row); set `.context_menu_selects = true` to select the row first, as file managers do.
 
@@ -609,7 +612,8 @@ try ctx.mountOwned(fw.scroll_view.ScrollView, .{
 });
 // TreeHost mounts the TreeView with:
 //   .columns = &app.columns, .content_width = &app.content_w,
-//   .scroll_offset = &app.scroll_y, .viewport_height = ...
+//   .scroll_offset = &app.scroll_y, .viewport_h = &app.viewport_h,
+// (and the ScrollView gets .viewport_h = &app.viewport_h too)
 ```
 
 - **Rows.** Column 0 holds what a row shows without columns: indent, caret, icon, `name` and `decorator`. Column `i` (`i >= 1`) shows `TreeNode.cells[i - 1]` (`fw.tree_view.Cell{ .text, .color }`). A missing cell draws empty. Every cell is one line, clipped at its column's edge, and its text starts `row_padding.l` into the column, the same place the header title starts (`ColumnHeader.padding_x`, 10 by default). A selected row draws its cells in the selection text color, and otherwise in each cell's `color` (or the row text color when it has none). The row's accessible name is the whole line ("x, 42, i32").
@@ -679,6 +683,9 @@ is left at its default (600) — the same way `content_height` is read back from
 geometry. A `.fill` ScrollView in a 400px slot over 1000px of content scrolls to
 `-600`, so the last rows are reachable. An explicit `viewport_height` without `.fill`
 is still honoured as-is. Before the first layout solve both fall back to the props.
+To hand the solved height to the hosted content, pass a caller-owned
+`.viewport_h = &sig` (`Signal(f32)`): the ScrollView writes it on every resize (0
+until the first solve). A `TreeView` reads the same signal for its scroll bridge.
 
 ### `Dialog` (`fw.dialog.Dialog`) mount point and content refresh
 

@@ -87,6 +87,7 @@ fn buildTree(arena: std.mem.Allocator) !NodeList {
 const TreeHost = struct {
     roots: *NodeList,
     scroll: *fw.signals.Signal(f32),
+    viewport_h: *fw.signals.Signal(f32),
     selected: *fw.signals.Signal(?usize),
 
     pub fn build(self: *TreeHost, ctx: *fw.component.BuildContext) !void {
@@ -95,7 +96,7 @@ const TreeHost = struct {
             .selected = self.selected,
             .toggle_on_row_click = false, // DevTools: row click only selects
             .scroll_offset = if (USE_SCROLL_BRIDGE) self.scroll else null,
-            .viewport_height = if (USE_SCROLL_BRIDGE) VIEWPORT_H else 0,
+            .viewport_h = if (USE_SCROLL_BRIDGE) self.viewport_h else null,
         });
     }
     pub fn deinit(_: *TreeHost) void {}
@@ -104,6 +105,7 @@ const TreeHost = struct {
 const BenchApp = struct {
     roots: *NodeList,
     scroll: *fw.signals.Signal(f32),
+    viewport_h: *fw.signals.Signal(f32),
     selected: *fw.signals.Signal(?usize),
     host: TreeHost,
 
@@ -114,6 +116,7 @@ const BenchApp = struct {
             .viewport_height = VIEWPORT_H,
             .content_height = @as(f32, @floatFromInt(total_rows)) * ROW_H,
             .offset = self.scroll,
+            .viewport_h = self.viewport_h,
             .content = fw.component.childOf(TreeHost, &self.host),
         });
     }
@@ -136,14 +139,17 @@ pub fn main() !void {
     // its internal teardown — which unsubscribes the widgets' effects — runs first).
     var scroll = fw.signals.Signal(f32).init(std.heap.c_allocator, 0);
     defer scroll.deinit();
+    var viewport_h = fw.signals.Signal(f32).init(std.heap.c_allocator, 0);
+    defer viewport_h.deinit();
     var selected = fw.signals.Signal(?usize).init(std.heap.c_allocator, null);
     defer selected.deinit();
 
     var app = BenchApp{
         .roots = &roots,
         .scroll = &scroll,
+        .viewport_h = &viewport_h,
         .selected = &selected,
-        .host = .{ .roots = &roots, .scroll = &scroll, .selected = &selected },
+        .host = .{ .roots = &roots, .scroll = &scroll, .viewport_h = &viewport_h, .selected = &selected },
     };
 
     try fw.runApp(&app, &router, .{

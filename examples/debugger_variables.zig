@@ -37,6 +37,8 @@ const App = struct {
     next_id: usize = 1,
     rev: fw.signals.Signal(u32),
     scroll_y: fw.signals.Signal(f32),
+    /// The scroll view publishes its solved height here; the tree reads it.
+    viewport_h: fw.signals.Signal(f32),
     scroll_x: fw.signals.Signal(f32),
     content_w: fw.signals.Signal(f32),
     widths: [3]fw.signals.Signal(f32),
@@ -50,6 +52,7 @@ const App = struct {
             .kinds = std.AutoHashMap(usize, Kind).init(arena),
             .rev = fw.signals.Signal(u32).init(gpa, 0),
             .scroll_y = fw.signals.Signal(f32).init(gpa, 0),
+            .viewport_h = fw.signals.Signal(f32).init(gpa, 0),
             .scroll_x = fw.signals.Signal(f32).init(gpa, 0),
             .content_w = fw.signals.Signal(f32).init(gpa, 0),
             .widths = .{
@@ -75,6 +78,7 @@ const App = struct {
         self.content_w.deinit();
         self.scroll_x.deinit();
         self.scroll_y.deinit();
+        self.viewport_h.deinit();
         self.rev.deinit();
     }
 
@@ -172,6 +176,7 @@ const App = struct {
             .viewport_height = VIEWPORT_H,
             .content_height = 4 * 22,
             .offset = &self.scroll_y,
+            .viewport_h = &self.viewport_h,
             .offset_x = &self.scroll_x,
             .content_width = &self.content_w,
             .content = fw.component.childOf(TreeHost, &self.tree_host),
@@ -197,7 +202,7 @@ const TreeHost = struct {
             .columns = &app.columns,
             .content_width = &app.content_w,
             .scroll_offset = &app.scroll_y,
-            .viewport_height = VIEWPORT_H,
+            .viewport_h = &app.viewport_h,
             .font_size = 13,
         });
     }

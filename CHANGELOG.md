@@ -9,6 +9,26 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **BREAKING — TreeView: the viewport height is a signal.** `TreeView.viewport_height: f32`
+  is replaced by `TreeView.viewport_h: ?*Signal(f32)`, read reactively. Share it with the
+  new `ScrollView.viewport_h` (caller-owned, written by the view with its solved height on
+  every resize), so a tree in a `.fill` ScrollView in a resizable panel windows its rows
+  and keeps the selection visible against the real height. Migration: pass the signal the
+  ScrollView writes, or for a fixed height, a `Signal(f32)` holding that height.
+- **TreeView resize behaviour.** A selection or `reveal` made before the first layout is
+  scrolled into view once the height is known (a pending `reveal` is no longer consumed
+  with no effect). On a resize, a selected row that was fully visible stays visible; a
+  selection the user scrolled away from is left alone. A resize that changes how many
+  rows fit re-materializes the window, so a growing panel shows no blank rows.
+- **Fix: TreeView inside a ScrollView measured 0 px tall.** The tree root used
+  `height: 100%`, which resolved to 0 inside the view's hugging content, so the
+  ScrollView clamped the scroll against its `content_height` estimate. The root now uses
+  `min-height: 100%`: it still fills a definite pane and grows with its rows.
+
 ## 0.16.0 — 2026-12-03
 
 No C-ABI change.

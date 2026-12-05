@@ -85,6 +85,11 @@ pub const ScrollView = struct {
     /// `TreeView` with columns publishes in its `content_width`. Only read with
     /// `offset_x`; null = the content never scrolls horizontally.
     content_width: ?*signals.Signal(f32) = null,
+    /// Written by the widget (caller-owned): the viewport's solved height in px,
+    /// updated on every resize (0 until the first solve). Share it with a hosted
+    /// `TreeView.viewport_h` so the tree windows its rows and keeps the selection
+    /// visible against the real height of a `fill` view in a resizable panel.
+    viewport_h: ?*signals.Signal(f32) = null,
 
     // State (auto-created in onMount; preserved across rebuilds). `scroll_offset` is
     // the fallback when the caller passes no `offset` signal.
@@ -153,6 +158,11 @@ pub const ScrollView = struct {
         self.viewport_h_sig.set(ev.height);
         self.syncBarSizes();
         self.setScrollClamped(self.offsetSig().peek());
+        // Published last, so a hosted tree's ensure-visible sees the re-clamped
+        // offset and has the final word on it.
+        if (self.viewport_h) |out| {
+            if (out.peek() != ev.height) out.set(ev.height);
+        }
     }
 
     fn onContentResize(self: *ScrollView, ev: events.Event) void {
