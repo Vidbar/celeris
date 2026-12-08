@@ -161,6 +161,7 @@ const example_apps = [_]ExampleApp{
     .{ .name = "text_styles", .root = "examples/text_styles.zig", .step = "text_styles", .desc = "Text styles at three sizes: italic (real/synthetic), underline styles + color, strikethrough, overline, faint" },
     .{ .name = "alt_focus", .root = "examples/alt_focus.zig", .step = "alt_focus", .desc = "Alt chords (capturesAltKeys) and programmatic focus (requestFocus) side by side" },
     .{ .name = "virtual_grid", .root = "examples/virtual_grid.zig", .step = "virtual_grid", .desc = "VirtualGrid: 100k x 40 windowed grid over a pull source, frozen header, keyboard cell nav" },
+    .{ .name = "celeris_app", .root = "templates/app/src/main.zig", .step = "template_app", .desc = "Run the project template (templates/app); scripts/template_check.sh builds it as a dependent" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -277,10 +278,10 @@ pub fn build(b: *std.Build) void {
     addWgpuToPath(b, run_main_tests);
 
     const fmt_step = b.addFmt(.{
-        .paths = b.pathList(&.{ "src", "examples", "build.zig" }),
+        .paths = b.pathList(&.{ "src", "examples", "templates", "build.zig" }),
     });
     const check_fmt = b.addFmt(.{
-        .paths = b.pathList(&.{ "src", "examples", "build.zig" }),
+        .paths = b.pathList(&.{ "src", "examples", "templates", "build.zig" }),
         .check = true,
     });
     b.step("fmt", "Format all source files").dependOn(&fmt_step.step);
@@ -306,10 +307,28 @@ pub fn build(b: *std.Build) void {
     const run_doc_check = b.addRunArtifact(doc_check_exe);
     run_doc_check.addFileArg(b.path("docs/FRAMEWORK_API.md"));
     run_doc_check.addFileArg(b.path("examples/counter.zig"));
+    run_doc_check.addArg("This is `examples/counter.zig` verbatim");
     run_doc_check.expectExitCode(0);
+    const run_readme_check = b.addRunArtifact(doc_check_exe);
+    run_readme_check.addFileArg(b.path("README.md"));
+    run_readme_check.addFileArg(b.path("templates/app/build.zig"));
+    run_readme_check.addArg("This is `templates/app/build.zig` verbatim");
+    run_readme_check.expectExitCode(0);
+
+    // ─── Template guard: templates/app/template.json fetches this release ──────
+    const tpl_check_exe = b.addExecutable(.{ .name = "template_version_check", .root_module = b.createModule(.{
+        .root_source_file = b.path("examples/template_version_check.zig"),
+        .target = b.graph.host,
+    }) });
+    const run_tpl_check = b.addRunArtifact(tpl_check_exe);
+    run_tpl_check.addFileArg(b.path("build.zig.zon"));
+    run_tpl_check.addFileArg(b.path("templates/app/template.json"));
+    run_tpl_check.expectExitCode(0);
 
     const test_step = b.step("test", "Run all unit tests");
     test_step.dependOn(&run_doc_check.step);
+    test_step.dependOn(&run_tpl_check.step);
+    test_step.dependOn(&run_readme_check.step);
     test_step.dependOn(&run_main_tests.step);
     test_step.dependOn(&run_c_smoke.step);
     test_step.dependOn(&run_fuzz_api_gate.step);

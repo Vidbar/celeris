@@ -102,7 +102,8 @@ Add the dependency to `build.zig.zon`:
 zig fetch --save=celeris https://github.com/Vidbar/celeris/archive/refs/tags/v0.17.1.tar.gz
 ```
 
-A complete `build.zig`:
+A complete `build.zig`. This is `templates/app/build.zig` verbatim (`zig build test`
+fails if the two diverge):
 
 ```zig
 const std = @import("std");
@@ -114,7 +115,7 @@ pub fn build(b: *std.Build) void {
     const celeris = b.dependency("celeris", .{ .target = target, .optimize = optimize });
 
     const exe = b.addExecutable(.{
-        .name = "my_app",
+        .name = "celeris_app",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -135,6 +136,33 @@ pub fn build(b: *std.Build) void {
 Without this call, Windows builds fail at startup with a missing
 `wgpu_native.dll`. `addRuntimeDeps` owns the vendored paths, so consumers never
 reference `vendor/wgpu-native/...` directly.
+
+### Project template
+
+`templates/app/` is a complete minimal application: the `build.zig` above, a
+`build.zig.zon` with no dependencies, and a `src/main.zig` that opens one window
+with a label. It ships inside the package (`.paths` includes `templates`).
+
+- The project name is the literal `celeris_app` everywhere it appears (`.name` in
+  `build.zig.zon`, the executable name, the window title), so a generator can
+  replace it as a whole. The replacement must be a valid Zig identifier of at most
+  32 characters (`my_app`, not `my-app`), because `.name` is an enum literal.
+- `build.zig.zon` carries a `.fingerprint` valid for `celeris_app`, so the
+  template builds as-is. Zig ties the fingerprint to the name: after renaming,
+  rewrite it (Zig prints a suggested value when it is wrong or missing).
+- `templates/app/template.json` describes the template for project generators: a
+  `name` parameter that defaults to the folder name, the `celeris_app`
+  replacement, and one post-action (an argv, not a shell string) that adds the
+  dependency, `zig fetch --save=celeris https://github.com/Vidbar/celeris/archive/refs/tags/v<version>.tar.gz`.
+  The version is the current release; `zig build test` fails if it falls behind
+  `build.zig.zon`.
+- Until that `zig fetch` runs, the project does not build: its `build.zig`
+  imports Celeris' build script from the dependency.
+
+CI builds the template against the checkout (`bash scripts/template_check.sh`
+copies it under `.zig-cache/` and points the dependency at the repository with a
+relative `.path`), and `zig build examples` compiles its `src/main.zig`, so an API
+change that breaks the template fails in Celeris.
 
 In your code, `@import("celeris").framework` is the API (`const fw = @import("celeris").framework;`).
 `@import("celeris").c_api` exposes the C-ABI functions to Zig, and

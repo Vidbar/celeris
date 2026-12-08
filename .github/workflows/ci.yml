@@ -38,6 +38,10 @@ jobs:
       - name: Examples compile
         run: zig build examples
 
+      - name: Project template builds against this checkout
+        shell: bash
+        run: bash scripts/template_check.sh
+
       - name: Shared library + header
         run: zig build
 

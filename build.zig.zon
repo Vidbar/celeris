@@ -10,12 +10,13 @@
     .dependencies = .{},
 
     // Files included in the package hash. Everything required to build:
-    // sources, vendored native libs, and the examples.
+    // sources, vendored native libs, the examples and the project template.
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
         "examples",
+        "templates",
         "include",
         "vendor",
         "README.md",

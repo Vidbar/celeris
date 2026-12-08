@@ -1,0 +1,18 @@
+{
+  "id": "celeris",
+  "name": "Celeris app",
+  "description": "Minimal Celeris desktop application: one window with a label.",
+  "parameters": [
+    {
+      "id": "name",
+      "description": "Project name (package name and executable name).",
+      "default_from": "folder"
+    }
+  ],
+  "replace": {
+    "celeris_app": "name"
+  },
+  "post_actions": [
+    { "run": ["zig", "fetch", "--save=celeris", "https://github.com/Vidbar/celeris/archive/refs/tags/v0.17.1.tar.gz"] }
+  ]
+}

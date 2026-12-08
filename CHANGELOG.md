@@ -9,6 +9,21 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **Project template, `templates/app/`.** A minimal application (`build.zig`,
+  `build.zig.zon` without dependencies, `src/main.zig` with one window and a label)
+  named `celeris_app` throughout, with a `.fingerprint` valid for that name, plus
+  `template.json` for project generators (a `name` parameter, the `celeris_app`
+  replacement, and a `zig fetch --save=celeris` post-action for the current release).
+  Shipped in the package through `.paths`. `zig build examples` compiles it,
+  `scripts/template_check.sh` (run in CI) builds it against the checkout through a
+  path dependency, and `zig build test` checks that its fetch URL matches the release
+  and that the README `build.zig` is the template's, verbatim. See README, "Project
+  template".
+
 ## 0.17.1 — 2026-12-04
 
 No C-ABI change.

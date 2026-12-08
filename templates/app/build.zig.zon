@@ -1,0 +1,13 @@
+.{
+    .name = .celeris_app,
+    .version = "0.1.0",
+    // Valid for the name `celeris_app`. Tools that rename the project rewrite it.
+    .fingerprint = 0xf81ce12825a8ae92,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
