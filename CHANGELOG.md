@@ -9,7 +9,7 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
-## Unreleased
+## 0.18.1 — 2026-12-09
 
 No C-ABI change.
 
