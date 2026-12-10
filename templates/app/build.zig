@@ -22,4 +22,12 @@ pub fn build(b: *std.Build) void {
     // Installs wgpu_native.dll / libwgpu_native.so next to your exe and puts it
     // on the run step's PATH.
     celeris_build.addRuntimeDeps(b, celeris, exe, run);
+
+    // `zig build preview -Dpreview=Hello`: one component of src/previews.zig in
+    // its own window, built into zig-out/preview/.
+    _ = celeris_build.addPreview(b, celeris, .{
+        .root_source_file = b.path("src/previews.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
 }

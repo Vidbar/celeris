@@ -80,6 +80,9 @@ pub const WindowConfig = struct {
     /// Show the window at creation. `false` creates it hidden, for an overlay that
     /// should be positioned before it is ever seen (no flash at the default spot).
     visible: bool = true,
+    /// Take the focus when shown. `false` shows the window on top without
+    /// activating it. Windows only; on Wayland the compositor decides.
+    activate: bool = true,
     /// Destroying this window ends the application event loop. True for the primary
     /// window; secondary windows must set it false, or closing the overlay
     /// would take the whole app down with it.
@@ -231,6 +234,22 @@ pub const CloseRequestCallback = *const fn (handle: NativeWindowHandle) void;
 
 pub fn setCloseRequestCallback(cb: CloseRequestCallback) void {
     Impl.setCloseRequestCallback(cb);
+}
+
+/// Notified after a window was moved (once per drag, when it ends). `x`/`y` are
+/// in the same logical screen px `WindowConfig.x`/`y` take, so creating a window
+/// there puts it back. Never fires while maximized or minimized, nor on Wayland
+/// (a client cannot know its position).
+pub const MovedCallback = *const fn (handle: NativeWindowHandle, x: i32, y: i32) void;
+
+pub fn setMovedCallback(cb: MovedCallback) void {
+    Impl.setMovedCallback(cb);
+}
+
+/// Whether a window `w` px wide created at (x, y) would have its top strip on
+/// some monitor, i.e. could be seen and dragged. True where unknowable.
+pub fn positionOnScreen(x: i32, y: i32, w: u32) bool {
+    return Impl.positionOnScreen(x, y, w);
 }
 
 pub fn initWindow(config: WindowConfig) !PlatformWindow {

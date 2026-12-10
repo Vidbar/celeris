@@ -129,6 +129,78 @@ pub fn addRuntimeDeps(
     }
 }
 
+pub const PreviewOptions = struct {
+    /// The app's file of `pub const preview_<Name>` components.
+    root_source_file: std.Build.LazyPath,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+};
+
+/// Adds the steps `preview` (run) and `preview-install` (build only) to a
+/// consumer's build; `-Dpreview=<Name>` picks the component. The program goes to
+/// zig-out/preview/, never zig-out/bin. Returns the module of the previews file,
+/// so the app can add the imports its components need:
+///
+///     const previews = @import("celeris").addPreview(b, celeris, .{
+///         .root_source_file = b.path("src/previews.zig"),
+///         .target = target,
+///         .optimize = optimize,
+///     });
+pub fn addPreview(b: *std.Build, dep: *std.Build.Dependency, options: PreviewOptions) *std.Build.Module {
+    const previews = b.createModule(.{
+        .root_source_file = options.root_source_file,
+        .target = options.target,
+        .optimize = options.optimize,
+    });
+    previews.addImport("celeris", dep.module("celeris"));
+
+    const run_step = b.step("preview", "Run the component preview named by -Dpreview=<Name>");
+    const install_step = b.step("preview-install", "Build the preview into zig-out/preview without running it");
+    const name = b.option([]const u8, "preview", "Component to preview: previews.preview_<Name>") orelse {
+        const fail = b.addFail("pass -Dpreview=<Name> to choose the component to preview");
+        run_step.dependOn(&fail.step);
+        install_step.dependOn(&fail.step);
+        return previews;
+    };
+
+    const host = b.createModule(.{
+        .root_source_file = dep.path("src/preview_host.zig"),
+        .target = options.target,
+        .optimize = options.optimize,
+    });
+    host.addImport("celeris", dep.module("celeris"));
+    host.addImport("previews", previews);
+    const host_options = b.addOptions();
+    host_options.addOption([]const u8, "name", name);
+    host.addOptions("preview_options", host_options);
+
+    const exe = b.addExecutable(.{ .name = "preview", .root_module = host });
+    // No console of its own: one popping up would take the focus.
+    exe.subsystem = .windows;
+    const dir: std.Build.InstallDir = .{ .custom = "preview" };
+    install_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = dir } }).step);
+
+    const run = b.addRunArtifact(exe);
+    run.addDirectoryArg(b.graph.path(.install_prefix, "preview"));
+    run_step.dependOn(&run.step);
+
+    // The runtime library next to the installed preview, as addRuntimeDeps does
+    // for zig-out/bin.
+    switch (exe.rootModuleTarget().os.tag) {
+        .windows => {
+            const dll = dep.path("vendor/wgpu-native/lib/wgpu_native.dll");
+            install_step.dependOn(&b.addInstallFileWithDir(dll, dir, "wgpu_native.dll").step);
+            addWgpuToPath(dep.builder, run);
+        },
+        .linux => {
+            const so = dep.path("vendor/wgpu-native/linux-x86_64/lib/libwgpu_native.so");
+            install_step.dependOn(&b.addInstallFileWithDir(so, dir, "libwgpu_native.so").step);
+        },
+        else => {},
+    }
+    return previews;
+}
+
 const ExampleApp = struct {
     name: []const u8,
     root: []const u8,

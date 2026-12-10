@@ -9,6 +9,17 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+C-ABI v11: `CelerisWindowConfig` gains `no_activate` at its end.
+
+- **Component previews in the project template.** `templates/app` has
+  `src/previews.zig`, and the new `addPreview` build helper gives
+  `zig build preview -Dpreview=<Name>` and `preview-install`, built into
+  `zig-out/preview/`.
+- **`AppOptions.placement`, `.activate` and `.position_file`:** open the window at a
+  given spot, without taking the focus, or where the user last left it (Windows).
+
 ## 0.18.1 — 2026-12-09
 
 No C-ABI change.

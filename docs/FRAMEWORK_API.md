@@ -94,7 +94,9 @@ pub fn main() !void {
 
 ### `runApp` and `AppOptions`
 
-`fw.runApp(app_instance, router, options)` creates the window/engine and mounts `app_instance` reactively (via `mountReactiveFill`, so the app root fills the window). `AppOptions` fields: `.title`, `.width`, `.height`, `.theme` (a `Theme`, e.g. `Theme.fromSeed(color, .dark)`), `.fonts` (see below), `.hide_app_bar` (drop the default title bar), `.app_bar_style` / `.app_bar` / `.app_bar_height` / `.app_bar_divider` / `.app_bar_fill` / `.app_bar_background` / `.app_bar_foreground` / `.app_bar_divider_color` (a custom caption: put your own content in the window chrome, as `examples/titlebar_proto.zig` does), `.window_control_labels` (accessible names of the caption buttons, for localization), `.window_corners`, `.window_outline` and `.is_headless`.
+`fw.runApp(app_instance, router, options)` creates the window/engine and mounts `app_instance` reactively (via `mountReactiveFill`, so the app root fills the window). `AppOptions` fields: `.title`, `.width`, `.height`, `.theme` (a `Theme`, e.g. `Theme.fromSeed(color, .dark)`), `.fonts` (see below), `.hide_app_bar` (drop the default title bar), `.app_bar_style` / `.app_bar` / `.app_bar_height` / `.app_bar_divider` / `.app_bar_fill` / `.app_bar_background` / `.app_bar_foreground` / `.app_bar_divider_color` (a custom caption: put your own content in the window chrome, as `examples/titlebar_proto.zig` does), `.window_control_labels` (accessible names of the caption buttons, for localization), `.window_corners`, `.window_outline`, `.placement`, `.activate`, `.position_file` and `.is_headless`.
+
+**Where the window opens.** `.placement` takes a `Placement` (`.position`, or `.anchored` to a corner of the work area). `.activate = false` shows the window without taking the focus. `.position_file` names a file where Celeris keeps the position the user left the window at; it wins over `.placement` while that spot is on a monitor. All three are Windows only: on Wayland the compositor decides.
 
 
 **Typography (`.fonts`).** An app can set the face its UI is drawn in, instead of

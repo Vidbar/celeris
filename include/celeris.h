@@ -38,7 +38,7 @@ extern "C" {
 
 /* C-ABI version of this header / build. Compare against celeris_abi_version() at
  * load time; a mismatch means the .dll/.so doesn't match this header. */
-#define CELERIS_ABI_VERSION 10u
+#define CELERIS_ABI_VERSION 11u
 uint32_t celeris_abi_version(void);
 
 /* ── Diagnostics: zone profiler ───────────────────────────────────────────────
@@ -109,6 +109,7 @@ typedef struct CelerisWindowConfig {
     bool        fixed_size;        /* no resize border */
     bool        start_hidden;      /* create hidden, to be positioned first */
     bool        no_quit_on_close;  /* closing must not end the event loop */
+    bool        no_activate;       /* show without taking the focus (Windows) */
 } CelerisWindowConfig;
 
 /* Creates a window (engine) with full configuration (title, size, owner/modal).

@@ -25,4 +25,5 @@ sed -i 's|\.dependencies = \.{},|.dependencies = .{ .celeris = .{ .path = "../..
 
 cd "$work"
 zig build "$@"
+zig build preview-install -Dpreview=Hello "$@"
 echo "template_check: templates/app builds against this checkout"

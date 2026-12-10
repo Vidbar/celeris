@@ -31,7 +31,7 @@ fn allocPrintZ(a: std.mem.Allocator, comptime fmt: []const u8, args: anytype) ![
 // 0.16 moved file I/O and clocks behind the `std.Io` interface, which threads an
 // `io` instance through every call. We use one process-wide blocking Io.
 var g_threaded: ?std.Io.Threaded = null;
-fn engineIo() std.Io {
+pub fn engineIo() std.Io {
     if (g_threaded == null) g_threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
     return g_threaded.?.io();
 }
@@ -566,6 +566,7 @@ pub const EngineState = struct {
         resizable: bool = true,
         visible: bool = true,
         quit_on_close: bool = true,
+        activate: bool = true,
     };
 
     fn init(self: *EngineState, headless: bool, win: WindowParams) void {
@@ -674,6 +675,7 @@ pub const EngineState = struct {
                 .resizable = win.resizable,
                 .visible = win.visible,
                 .quit_on_close = win.quit_on_close,
+                .activate = win.activate,
             }) catch null;
         }
         var native_handle: ?platform_mod.NativeWindowHandle = null;
@@ -993,8 +995,9 @@ pub export fn celeris_last_error() [*:0]const u8 {
 /// celeris_window_set_title; v9 adds the CELERIS_EVENT_POINTER_LEFT_WINDOW event type.
 /// v10 adds celeris_set_app_italic_fonts and the text_decoration,
 /// text_decoration_color and text_faint style keys (font_role takes 0..7).
+/// v11 appends CelerisWindowConfig.no_activate.
 pub export fn celeris_abi_version() u32 {
-    return 10;
+    return 11;
 }
 
 // ─── Diagnostics: zone profiler ────────────────────────────────────────────────
@@ -1223,6 +1226,19 @@ fn closeRequestCallback(handle: platform_mod.NativeWindowHandle) void {
     if (g_on_close_request) |cb| cb(engine.id) else celeris_window_destroy_deferred(engine.id);
 }
 
+var g_on_window_moved: ?*const fn (engine_id: i32, x: i32, y: i32) void = null;
+
+/// Framework-only (not exported): see `platform.MovedCallback`.
+pub fn setWindowMovedCallback(cb: ?*const fn (engine_id: i32, x: i32, y: i32) void) void {
+    g_on_window_moved = cb;
+    platform_mod.setMovedCallback(windowMovedCallback);
+}
+
+fn windowMovedCallback(handle: platform_mod.NativeWindowHandle, x: i32, y: i32) void {
+    const engine = engineForHandle(handle) orelse return;
+    if (g_on_window_moved) |cb| cb(engine.id, x, y);
+}
+
 /// Drains the deferred-destroy queue. Called once per loop iteration, before any
 /// engine is touched.
 fn drainPendingDestroys() void {
@@ -1319,6 +1335,8 @@ pub const CelerisWindowConfig = extern struct {
     /// Closing this window must NOT end the app's event loop. Forced on for
     /// every window created with a `parent_engine_id`.
     no_quit_on_close: bool = false,
+    /// Show the window without taking the focus (Windows only).
+    no_activate: bool = false,
 };
 
 /// Creates a window (engine) with full configuration: title, size, and an optional
@@ -1352,6 +1370,7 @@ pub export fn celeris_create_window(config: ?*const CelerisWindowConfig) i32 {
         .always_on_top = c.always_on_top,
         .resizable = !c.fixed_size,
         .visible = !c.start_hidden,
+        .activate = !c.no_activate,
         // An owned window never ends the loop: closing an overlay bar must leave
         // the app it belongs to running.
         .quit_on_close = !c.no_quit_on_close and c.parent_engine_id == 0,

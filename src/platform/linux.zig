@@ -978,6 +978,13 @@ pub fn setResizeCallback(cb: platform.ResizeCallback) void {
     conn.resize_cb = cb;
 }
 
+/// Wayland tells a client nothing about where its window is.
+pub fn setMovedCallback(_: platform.MovedCallback) void {}
+
+pub fn positionOnScreen(_: i32, _: i32, _: u32) bool {
+    return true;
+}
+
 /// Not wired yet on Wayland: libdecor's close request already routes through the
 /// frame handler, so a secondary window's close is a follow-up there.
 pub fn setCloseRequestCallback(cb: platform.CloseRequestCallback) void {

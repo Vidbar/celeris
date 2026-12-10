@@ -117,7 +117,60 @@ pub const AppOptions = struct {
     /// makes the app's typography identical on every machine. Caller-owned bytes;
     /// they must outlive the app (`@embedFile` trivially does).
     fonts: ?Fonts = null,
+    /// Where the window opens. Positioning is a no-op on Wayland.
+    placement: Placement = .platform_default,
+    /// Take the focus when the window opens. `false` shows it without activating,
+    /// leaving the user typing where they were. Windows only.
+    activate: bool = true,
+    /// A file that remembers where the user left the window: read at startup
+    /// (overriding `placement` when it holds a position still on some monitor) and
+    /// rewritten after every move. Missing parent directories are created. Only
+    /// the position is kept, not the size. Windows only; borrowed for the run.
+    position_file: ?[]const u8 = null,
 };
+
+// ── Window position memory ───────────────────────────────────────────────
+
+const Point = struct { x: i32, y: i32 };
+
+var g_position_file: ?[]const u8 = null;
+var g_position_engine: i32 = 0;
+
+/// "x y", as `savePosition` writes it. Null for anything else.
+fn parsePosition(text: []const u8) ?Point {
+    var it = std.mem.tokenizeAny(u8, text, " \r\n");
+    const x = std.fmt.parseInt(i32, it.next() orelse return null, 10) catch return null;
+    const y = std.fmt.parseInt(i32, it.next() orelse return null, 10) catch return null;
+    if (it.next() != null) return null;
+    return .{ .x = x, .y = y };
+}
+
+fn loadPosition(path: []const u8) ?Point {
+    var buf: [64]u8 = undefined;
+    const text = std.Io.Dir.cwd().readFile(c_api.engineIo(), path, &buf) catch return null;
+    return parsePosition(text);
+}
+
+fn savePosition(path: []const u8, p: Point) !void {
+    const io = c_api.engineIo();
+    if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
+    var buf: [32]u8 = undefined;
+    const text = try std.fmt.bufPrint(&buf, "{d} {d}\n", .{ p.x, p.y });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
+}
+
+fn onWindowMoved(engine_id: i32, x: i32, y: i32) void {
+    if (engine_id != g_position_engine) return;
+    const path = g_position_file orelse return;
+    savePosition(path, .{ .x = x, .y = y }) catch |err|
+        log.warn("could not save the window position to '{s}': {t}\n", .{ path, err });
+}
+
+test "A saved window position parses back, and anything else is ignored" {
+    try std.testing.expectEqual(Point{ .x = -1280, .y = 40 }, parsePosition("-1280 40\n").?);
+    for ([_][]const u8{ "", "12", "12 x", "1 2 3" }) |bad|
+        try std.testing.expectEqual(@as(?Point, null), parsePosition(bad));
+}
 
 // ── Window hosts ─────────────────────────────────────────────────────────
 //
@@ -1081,6 +1134,15 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
     // registered later would not reach it.
     registerAppFonts(options.fonts);
 
+    const remembered: ?Point = blk: {
+        const path = options.position_file orelse break :blk null;
+        const p = loadPosition(path) orelse break :blk null;
+        // A monitor unplugged since the last run must not strand the window.
+        break :blk if (platform.positionOnScreen(p.x, p.y, options.width)) p else null;
+    };
+    const pos: ?Point = remembered orelse
+        if (resolvePlacement(options.placement, options.width, options.height)) |p| .{ .x = p.x, .y = p.y } else null;
+
     const config = c_api.CelerisWindowConfig{
         .is_headless = options.is_headless,
         .width = options.width,
@@ -1096,6 +1158,10 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
             0xFF00_0000 | (@as(u32, c.r) << 16) | (@as(u32, c.g) << 8) | @as(u32, c.b)
         else
             0,
+        .x = if (pos) |p| p.x else 0,
+        .y = if (pos) |p| p.y else 0,
+        .has_position = pos != null,
+        .no_activate = !options.activate,
     };
 
     const engine_id = c_api.celeris_create_window(&config);
@@ -1176,6 +1242,10 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
     c_api.celeris_set_maximize_change_callback(&onMaximizeChange);
     // A user-initiated close on a secondary window unwinds its host first.
     c_api.celeris_set_close_request_callback(&onCloseRequest);
+
+    g_position_file = options.position_file;
+    g_position_engine = engine_id;
+    if (options.position_file != null) c_api.setWindowMovedCallback(&onWindowMoved);
 
     host.rebuild();
 

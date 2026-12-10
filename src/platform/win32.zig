@@ -611,6 +611,45 @@ pub fn setResizeCallback(cb: platform.ResizeCallback) void {
     g_resize_cb = cb;
 }
 
+var g_moved_cb: ?platform.MovedCallback = null;
+
+pub fn setMovedCallback(cb: platform.MovedCallback) void {
+    g_moved_cb = cb;
+}
+
+extern "user32" fn IsIconic(hwnd: HWND) callconv(WINAPI) i32;
+extern "user32" fn MonitorFromRect(rect: *const RECT, flags: u32) callconv(WINAPI) ?*anyopaque;
+
+/// Logical→physical factor for screen positions, at creation and when reporting
+/// a move. One factor for both, so a reported position round-trips.
+fn systemScale() f32 {
+    const dpi = GetDpiForSystem();
+    return if (dpi > 0) @as(f32, @floatFromInt(dpi)) / 96.0 else 1.0;
+}
+
+pub fn positionOnScreen(x: i32, y: i32, w: u32) bool {
+    const s = systemScale();
+    const left: i32 = std.math.lossyCast(i32, @as(f32, @floatFromInt(x)) * s);
+    const top: i32 = std.math.lossyCast(i32, @as(f32, @floatFromInt(y)) * s);
+    const width: i32 = std.math.lossyCast(i32, @as(f32, @floatFromInt(w)) * s);
+    const strip = RECT{ .left = left, .top = top, .right = left +| width, .bottom = top +| 32 };
+    return MonitorFromRect(&strip, 0) != null; // MONITOR_DEFAULTTONULL
+}
+
+fn reportMove(hwnd: HWND) void {
+    const cb = g_moved_cb orelse return;
+    if (IsZoomed(hwnd) != 0 or IsIconic(hwnd) != 0) return;
+    var rect: RECT = undefined;
+    if (GetWindowRect(hwnd, &rect) == .FALSE) return;
+    const s = systemScale();
+    const x: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(rect.left + invisibleFrame(hwnd))) / s));
+    const y: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(rect.top)) / s));
+    cb(.{ .win32 = .{ .hwnd = hwnd, .hinst = null } }, x, y);
+}
+
+/// Inside the modal move/size loop, where WM_MOVE fires on every mouse step.
+var g_in_size_move = false;
+
 var g_close_req_cb: ?platform.CloseRequestCallback = null;
 
 pub fn setCloseRequestCallback(cb: platform.CloseRequestCallback) void {
@@ -659,6 +698,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESU
         }
         if (quits) PostQuitMessage(0);
         return 0;
+    } else if (msg == 0x0231) { // WM_ENTERSIZEMOVE
+        g_in_size_move = true;
+    } else if (msg == 0x0232) { // WM_EXITSIZEMOVE
+        g_in_size_move = false;
+        reportMove(hwnd);
+    } else if (msg == 0x0003) { // WM_MOVE
+        // Moves outside a drag: Win+arrow snapping, setBounds.
+        if (!g_in_size_move) reportMove(hwnd);
     } else if (msg == 0x0005) { // WM_SIZE
         const ulLParam = @as(usize, @bitCast(lp));
         g_resize_w = @as(u32, @as(u16, @truncate(ulLParam)));
@@ -1147,7 +1194,11 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     if (config.visible) {
         // A topmost overlay shows without activating; the primary window activates
         // as usual (SW_SHOW), or it would come up behind whatever had focus.
-        _ = ShowWindow(hwnd, if (config.always_on_top) 4 else 5); // SW_SHOWNOACTIVATE / SW_SHOW
+        const quiet = config.always_on_top or !config.activate;
+        _ = ShowWindow(hwnd, if (quiet) 4 else 5); // SW_SHOWNOACTIVATE / SW_SHOW
+        // Raise it anyway (HWND_TOP), so it does not open hidden behind the
+        // window that keeps the focus.
+        if (!config.activate) _ = SetWindowPos(hwnd, null, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     // Owner-modal: disable the parent so input can't reach it until this closes.

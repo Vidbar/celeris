@@ -130,6 +130,14 @@ pub fn build(b: *std.Build) void {
     // Installs wgpu_native.dll / libwgpu_native.so next to your exe and puts it
     // on the run step's PATH.
     celeris_build.addRuntimeDeps(b, celeris, exe, run);
+
+    // `zig build preview -Dpreview=Hello`: one component of src/previews.zig in
+    // its own window, built into zig-out/preview/.
+    _ = celeris_build.addPreview(b, celeris, .{
+        .root_source_file = b.path("src/previews.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
 }
 ```
 
@@ -140,8 +148,9 @@ reference `vendor/wgpu-native/...` directly.
 ### Project template
 
 `templates/app/` is a complete minimal application: the `build.zig` above, a
-`build.zig.zon` with no dependencies, and a `src/main.zig` that opens one window
-with a label. It ships inside the package (`.paths` includes `templates`).
+`build.zig.zon` with no dependencies, a `src/main.zig` that opens one window
+with a label, and a `src/previews.zig` (see *Component previews* below). It ships
+inside the package (`.paths` includes `templates`).
 
 - The project name is the literal `celeris_app` everywhere it appears (`.name` in
   `build.zig.zon`, the executable name, the window title), so a generator can
@@ -163,6 +172,21 @@ CI builds the template against the checkout (`bash scripts/template_check.sh`
 copies it under `.zig-cache/` and points the dependency at the repository with a
 relative `.path`), and `zig build examples` compiles its `src/main.zig`, so an API
 change that breaks the template fails in Celeris.
+
+**Component previews.** `src/previews.zig` holds components to look at on their own, one
+`pub const preview_<Name>` struct each (a `build` method; every field with a
+default). `addPreview` adds two steps:
+
+```bash
+zig build preview -Dpreview=Hello           # build and run
+zig build preview-install -Dpreview=Hello   # only build, into zig-out/preview/
+```
+
+The window is titled `Preview: <Name>`, and an unknown name is a compile error
+listing the available ones. It opens without taking the focus and where you last
+left it (kept in `zig-out/preview/<Name>.position`), so a tool can restart it on
+every save. Close the running preview before building it again: Windows does not
+let a running program be overwritten. Wayland decides position and focus itself.
 
 In your code, `@import("celeris").framework` is the API (`const fw = @import("celeris").framework;`).
 `@import("celeris").c_api` exposes the C-ABI functions to Zig, and
