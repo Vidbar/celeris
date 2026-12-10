@@ -194,6 +194,8 @@ pub const MyWidget = struct {
 
 > Legacy note: a root whose `build` takes `*fw.builder.UIBuilder` (or `anytype`) is still accepted and built directly for one release, but it is **not reactive**. New code takes `*BuildContext`.
 
+**When `build` returns an error**, the app keeps running and a warning names the component and the error. This is not a rollback: nodes the build had already reached stay as it left them, and the ones it had not reached stay as they were (props, handlers and mounted state included), placed after the rebuilt ones. The next successful build reconciles the whole subtree. A component only re-runs for signals it read before failing, so read the ones it depends on before any fallible work.
+
 ### Reading a node's resolved size in `build` (`ctx.measuredSize`)
 
 During `build` you declare layout (`width: 100%`, `flex: 1`, …); you do **not** yet know the pixel rect that layout will resolve to — that is computed by the solve that runs *after* the build. When a component needs its own resolved size to keep its work proportional to what's visible — an infinite pan/zoom canvas sizing a background grid, a custom virtualizer culling to the window, a minimap — use:

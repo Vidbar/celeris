@@ -852,7 +852,8 @@ pub fn bindList(
 
             b_local.rootAt(c.parent_id) catch return;
             for (items) |item| {
-                build_item(&b_local, item) catch continue;
+                // A failed item is unwound to the container, and the rest still build.
+                build_item(&b_local, item) catch |err| b_local.failBuild(1, "bindList item", err);
             }
             b_local.close();
 

@@ -490,6 +490,7 @@ pub const BuildContext = struct {
                 .anchor = anchor,
                 .component_ptr = @ptrCast(component),
                 .build_fn = buildTramp(T),
+                .type_name = @typeName(T),
                 .scope = scope,
                 .unmount_fn = if (@hasDecl(T, "onUnmount")) unmountTramp(T) else null,
                 .framework_record = true,
@@ -514,9 +515,14 @@ pub const BuildContext = struct {
         // here, on the shared builder, reconciling the subtree against the reused
         // anchor's children while `rec.effect` records this build's signal reads.
         const prev = signals.pushEffect(rec.?.effect);
-        component.build(self) catch {};
-        signals.popEffect(prev);
-        self.builder.close();
+        const depth = self.builder.parent_stack.len; // the anchor frame is on top
+        if (component.build(self)) |_| {
+            signals.popEffect(prev);
+            self.builder.close();
+        } else |err| {
+            signals.popEffect(prev);
+            self.builder.failBuild(depth - 1, @typeName(T), err);
+        }
 
         // Stamp the anchor so that, if this component's own build-effect is also
         // queued this propagation, the drain skips it (an ancestor rebuilt us).
@@ -567,6 +573,7 @@ pub const BuildContext = struct {
                 .anchor = anchor,
                 .component_ptr = @ptrCast(inst),
                 .build_fn = buildTramp(T),
+                .type_name = @typeName(T),
                 .scope = &table.scope,
                 .unmount_fn = if (@hasDecl(T, "onUnmount")) unmountTramp(T) else null,
                 .owned_ptr = @ptrCast(inst),
@@ -588,9 +595,14 @@ pub const BuildContext = struct {
         }
 
         const prev = signals.pushEffect(rec.?.effect);
-        inst.build(self) catch {};
-        signals.popEffect(prev);
-        self.builder.close();
+        const depth = self.builder.parent_stack.len; // the anchor frame is on top
+        if (inst.build(self)) |_| {
+            signals.popEffect(prev);
+            self.builder.close();
+        } else |err| {
+            signals.popEffect(prev);
+            self.builder.failBuild(depth - 1, @typeName(T), err);
+        }
         if (self.builder.registry.getNode(anchor)) |n| n.built_gen = signals.currentPropagationGen();
     }
 
@@ -748,6 +760,8 @@ pub const MountRecord = struct {
     anchor: NodeId,
     component_ptr: *anyopaque,
     build_fn: *const fn (*anyopaque, *BuildContext) anyerror!void,
+    /// The component's type, for the log line of a failed re-run.
+    type_name: []const u8,
     effect: *signals.Effect = undefined,
     /// Scope owning `effect`; on unmount the layer tears down just this effect.
     scope: *signals.Scope,
@@ -803,9 +817,10 @@ pub const MountRecord = struct {
         b.parent_stack = .{};
         b.rootAt(self.anchor) catch return;
         var ctx = BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts, .providers = null };
-        self.build_fn(self.component_ptr, &ctx) catch {};
-        std.debug.assert(b.parent_stack.len == 1); // balance guard: only our rootAt frame remains
-        b.close();
+        if (self.build_fn(self.component_ptr, &ctx)) |_| {
+            std.debug.assert(b.parent_stack.len == 1); // balance guard: only our rootAt frame remains
+            b.close();
+        } else |err| b.failBuild(0, self.type_name, err);
         self.template.registry.markLayoutDirty(self.anchor);
         // Re-fetch: the build may have grown registry.nodes and moved it.
         if (self.template.registry.getNode(self.anchor)) |n| n.built_gen = gen;
@@ -1559,8 +1574,7 @@ pub fn rebuildTreeBody(widget: anytype) void {
     var b = builder_mod.UIBuilder.init(registry, store);
     b.theme = widget.theme;
     b.rootAt(widget.root_id) catch return;
-    widget.buildBody(&b) catch {};
-    b.close();
+    if (widget.buildBody(&b)) |_| b.close() else |err| b.failBuild(0, @typeName(@TypeOf(widget)), err);
     registry.markLayoutDirty(widget.root_id);
     widget.updateVisuals();
 }
@@ -2400,6 +2414,99 @@ test "A set() re-runs only the component's subtree, reusing keyed nodes" {
 
     // The sibling outside the anchor was never touched (same id, still there).
     try testing.expectEqual(sibling, childByKey(&registry, root, 999).?);
+}
+
+/// Two keyed rows under a wrapper; fails inside the first row while `fail` is set.
+const RbFailing = struct {
+    fail: *signals.Signal(bool),
+    pub fn build(self: *@This(), ctx: *BuildContext) !void {
+        const failing = self.fail.get();
+        _ = try ctx.builder.openNodeKeyed(.box, 10);
+        _ = try ctx.builder.openNodeKeyed(.box, 1);
+        if (failing) return error.Boom; // two frames left open
+        ctx.builder.close();
+        const second = try ctx.builder.openNodeKeyed(.box, 2);
+        try ctx.builder.height(second, 7, .px);
+        ctx.builder.close();
+        ctx.builder.close();
+    }
+};
+
+test "A build that fails midway keeps what it had not rebuilt, and recovers" {
+    const a = testing.allocator;
+    var registry = reg.UIRegistry.init(a);
+    defer registry.deinit();
+    var store = props.PropertyStore.init(a);
+    defer store.deinit();
+    store.setRegistry(&registry);
+    var b = UIBuilder.init(&registry, &store);
+    var mounts = MountTable.init(a);
+    defer mounts.deinit();
+    var fail = signals.Signal(bool).init(a, false);
+    defer fail.deinit();
+    var scope = signals.Scope.init(a);
+    defer scope.deinit();
+
+    var comp = RbFailing{ .fail = &fail };
+    var ctx = BuildContext{ .builder = &b, .mounts = &mounts };
+    const root = try b.openNodeKeyed(.box, null);
+    try ctx.mountReactive(&scope, &comp);
+    b.close();
+
+    const anchor = childByKey(&registry, root, mountKey(RbFailing, &comp)).?;
+    const wrapper = childByKey(&registry, anchor, 10).?;
+    const first = childByKey(&registry, wrapper, 1).?;
+    const second = childByKey(&registry, wrapper, 2).?;
+
+    // Isolated re-run (used to trip the balance assert).
+    fail.set(true);
+    try testing.expectEqual(wrapper, childByKey(&registry, anchor, 10).?);
+    try testing.expectEqual(first, childByKey(&registry, wrapper, 1).?);
+    try testing.expectEqual(second, childByKey(&registry, wrapper, 2).?);
+    try testing.expect(store.getLayout(second, .height) != null);
+
+    fail.set(false);
+    try testing.expectEqual(second, childByKey(&registry, wrapper, 2).?);
+
+    // Inline re-mount: the parent's frames survive the child's failure, so a
+    // sibling built afterwards lands under the root, not inside the child.
+    fail.set(true);
+    try b.rootAt(root);
+    try ctx.mountReactive(&scope, &comp);
+    const after = try b.openNodeKeyed(.box, 999);
+    b.close();
+    try testing.expectEqual(@as(usize, 1), b.parent_stack.len);
+    b.close();
+    try testing.expectEqual(after, childByKey(&registry, root, 999).?);
+    try testing.expectEqual(second, childByKey(&registry, wrapper, 2).?);
+}
+
+test "abortTo links unreached positional children back, once each" {
+    var registry = reg.UIRegistry.init(testing.allocator);
+    defer registry.deinit();
+    var store = props.PropertyStore.init(testing.allocator);
+    defer store.deinit();
+    store.setRegistry(&registry);
+    var b = UIBuilder.init(&registry, &store);
+
+    const root = try b.openBox();
+    var ids: [3]reg.NodeId = undefined;
+    for (&ids) |*id| {
+        id.* = try b.openBox();
+        b.close();
+    }
+    b.close();
+
+    try b.rootAt(root);
+    _ = try b.openBox(); // reuses ids[0]
+    b.abortTo(0);
+
+    var child = registry.getNode(root).?.first_child;
+    for (ids) |id| {
+        try testing.expectEqual(id, child);
+        child = registry.getNode(child).?.next_sibling;
+    }
+    try testing.expectEqual(reg.NULL_NODE, child);
 }
 
 const RbChild = struct {

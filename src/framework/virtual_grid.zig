@@ -426,9 +426,10 @@ pub fn VirtualGrid(comptime Datum: type) type {
             b.measure = self.measure;
             b.rootAt(self.body_node) catch return;
             var ctx = BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts };
-            self.populate(&b, &ctx) catch {};
-            std.debug.assert(b.parent_stack.len == 1);
-            b.close();
+            if (self.populate(&b, &ctx)) |_| {
+                std.debug.assert(b.parent_stack.len == 1); // balance guard (only our rootAt frame)
+                b.close();
+            } else |err| b.failBuild(0, @typeName(Self), err);
             registry.markLayoutDirty(self.body_node);
         }
 

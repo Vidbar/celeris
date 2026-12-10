@@ -308,6 +308,35 @@ pub const UIBuilder = struct {
         frame.old_remaining.deinit(self.registry.allocator);
     }
 
+    /// Error path of a build: pops every frame above `depth` **without** deleting
+    /// the old children the build had not reached; they are linked back, after
+    /// whatever was already rebuilt, with their props and handlers intact. Nodes
+    /// the build did reach stay as it left them until the next successful pass,
+    /// which reconciles the whole subtree again.
+    pub fn abortTo(self: *UIBuilder, depth: usize) void {
+        while (self.parent_stack.len > depth) {
+            var frame = self.parent_stack.pop().?;
+            var child = frame.old_next_child;
+            while (child != reg.NULL_NODE) {
+                const node = self.registry.getNode(child) orelse break;
+                const next = node.next_sibling; // appendChild clears it
+                self.registry.appendChild(frame.parent_id, child);
+                child = next;
+            }
+            for (frame.old_remaining.items) |cand| {
+                if (cand != reg.NULL_NODE) self.registry.appendChild(frame.parent_id, cand);
+            }
+            frame.old_remaining.deinit(self.registry.allocator);
+        }
+    }
+
+    /// `abortTo` plus a log line naming what failed. For the callers that run a
+    /// component's build and cannot propagate its error.
+    pub fn failBuild(self: *UIBuilder, depth: usize, what: []const u8, err: anyerror) void {
+        std.log.warn("celeris: build of {s} failed: {t}; keeping what it had not rebuilt", .{ what, err });
+        self.abortTo(depth);
+    }
+
     // ── Internal helpers ──────────────────────────────────────────────────────
 
     pub fn openNode(self: *UIBuilder, node_type: reg.NodeType) !NodeId {
@@ -319,6 +348,10 @@ pub const UIBuilder = struct {
     /// reorder/insert); when null it uses the positional fast path. The two modes
     /// shouldn't be mixed within one parent — use keys for all children of a list.
     pub fn openNodeKeyed(self: *UIBuilder, node_type: reg.NodeType, key: ?u64) !NodeId {
+        // Checked before touching the tree: a reused node's old children are only
+        // reachable through its frame, so it must not be unlinked without one.
+        if (self.parent_stack.len == self.parent_stack.buffer.len) return error.NestingTooDeep;
+
         var id: reg.NodeId = reg.NULL_NODE;
         var reused = false;
 
@@ -431,12 +464,19 @@ pub const UIBuilder = struct {
     /// time a keyed child appears, before any positional reuse, so the sibling
     /// chain it walks is still intact.
     fn captureOldChildren(self: *UIBuilder, frame: *StackFrame) !void {
+        // All or nothing: a half-filled list beside an intact chain would make
+        // `abortTo` link the same child twice.
+        var count: usize = 0;
         var c = frame.old_next_child;
+        while (c != reg.NULL_NODE) : (count += 1) {
+            c = (self.registry.getNode(c) orelse break).next_sibling;
+        }
+        try frame.old_remaining.ensureTotalCapacity(self.registry.allocator, count);
+        c = frame.old_next_child;
         while (c != reg.NULL_NODE) {
             const node = self.registry.getNode(c) orelse break;
-            const next = node.next_sibling;
-            try frame.old_remaining.append(self.registry.allocator, c);
-            c = next;
+            frame.old_remaining.appendAssumeCapacity(c);
+            c = node.next_sibling;
         }
         frame.old_next_child = reg.NULL_NODE;
     }

@@ -210,8 +210,7 @@ pub const Dialog = struct {
         b.rootAt(self.panel_id) catch return;
         var ctx = BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts };
         var body = PanelBody{ .dlg = self };
-        body.build(&ctx) catch {};
-        b.close();
+        if (body.build(&ctx)) |_| b.close() else |err| b.failBuild(0, "Dialog body", err);
         registry.markLayoutDirty(self.panel_id);
     }
 

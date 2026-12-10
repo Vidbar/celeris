@@ -9,6 +9,18 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **Fix: a `build` that fails midway no longer crashes the app or corrupts the tree.**
+  The error was discarded with the nodes still open: an isolated re-run (and `Tabs`,
+  `VirtualList`, `VirtualGrid`) then tripped the balance assert, and an inline
+  `mountReactive` / `mountOwned`, `Dialog`, `ScrollView`, `TreeView` or `bindList`
+  build closed the wrong node. Now the open nodes are unwound, a warning is logged,
+  and everything the build had not reached is kept (new `UIBuilder.abortTo`).
+- **Fix:** `error.NestingTooDeep` no longer orphans the children of a reused node.
+
 ## 0.18.0 — 2026-12-08
 
 No C-ABI change.

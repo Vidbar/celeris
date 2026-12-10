@@ -1468,7 +1468,10 @@ pub fn rebuildUI(engine_id: i32, build_fn: *const fn (*@import("framework/builde
         // guessing.
         const z = prof.zoneNamed("rebuildUI.build");
         defer z.end();
-        try build_fn(&b);
+        build_fn(&b) catch |err| {
+            b.abortTo(0);
+            return err;
+        };
     }
 
     if (engine.registry.nodes.items.len == 0) return;

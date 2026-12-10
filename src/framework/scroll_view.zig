@@ -257,8 +257,7 @@ pub const ScrollView = struct {
         b.theme = self.theme;
         b.rootAt(self.hbar_slot) catch return;
         var ctx = BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts };
-        buildHBar(self, &ctx) catch {};
-        b.close();
+        if (buildHBar(self, &ctx)) |_| b.close() else |err| b.failBuild(0, "ScrollView horizontal bar", err);
         registry.markLayoutDirty(self.hbar_slot);
         // The viewport is about to lose (or regain) the bar's height.
         const vh = self.viewport_h_sig.peek();
@@ -347,8 +346,7 @@ pub const ScrollView = struct {
         b.theme = self.theme;
         b.rootAt(self.bar_slot) catch return;
         var ctx = BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts };
-        buildBar(self, &ctx) catch {};
-        b.close();
+        if (buildBar(self, &ctx)) |_| b.close() else |err| b.failBuild(0, "ScrollView bar", err);
         registry.markLayoutDirty(self.bar_slot);
         self.updateVisuals();
     }

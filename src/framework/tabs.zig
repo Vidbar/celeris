@@ -175,10 +175,12 @@ pub const Tabs = struct {
         b.rootAt(self.content_node) catch return;
         var bctx = component.BuildContext{ .builder = &b, .router = self.router, .mounts = self.mounts };
         const prev = signals.untrackedBegin();
-        self.items[idx].child.build(&bctx) catch {};
+        const result = self.items[idx].child.build(&bctx);
         signals.untrackedEnd(prev);
-        std.debug.assert(b.parent_stack.len == 1);
-        b.close();
+        if (result) |_| {
+            std.debug.assert(b.parent_stack.len == 1);
+            b.close();
+        } else |err| b.failBuild(0, "Tabs content", err);
         registry.markLayoutDirty(self.content_node);
     }
 

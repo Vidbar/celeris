@@ -1306,8 +1306,7 @@ pub const TreeView = struct {
         var b = builder_mod.UIBuilder.init(registry, store);
         b.theme = self.theme;
         b.rootAt(self.root_id) catch return;
-        self.buildBody(&b) catch {};
-        b.close();
+        if (self.buildBody(&b)) |_| b.close() else |err| b.failBuild(0, "TreeView window", err);
         registry.markLayoutDirty(self.root_id);
     }
 
