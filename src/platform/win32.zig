@@ -51,6 +51,10 @@ extern "user32" fn SetCapture(hwnd: HWND) callconv(WINAPI) ?HWND;
 extern "user32" fn SendMessageA(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESULT;
 extern "user32" fn PostMessageA(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) windows.BOOL;
 extern "user32" fn EnableWindow(hwnd: HWND, enable: windows.BOOL) callconv(WINAPI) windows.BOOL;
+extern "user32" fn SetFocus(hwnd: HWND) callconv(WINAPI) ?HWND;
+extern "user32" fn GetFocus() callconv(WINAPI) ?HWND;
+extern "user32" fn GetActiveWindow() callconv(WINAPI) ?HWND;
+extern "user32" fn IsWindow(hwnd: HWND) callconv(WINAPI) i32;
 extern "user32" fn SetForegroundWindow(hwnd: HWND) callconv(WINAPI) windows.BOOL;
 extern "user32" fn SetWindowPos(hwnd: HWND, after: ?HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) callconv(WINAPI) windows.BOOL;
 extern "user32" fn PostThreadMessageA(idThread: u32, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(WINAPI) windows.BOOL;
@@ -617,6 +621,11 @@ pub fn setMovedCallback(cb: platform.MovedCallback) void {
     g_moved_cb = cb;
 }
 
+/// A child window is placed by its parent: its own window controls do nothing.
+fn isChild(hwnd: HWND) bool {
+    return (GetWindowLongA(hwnd, -16) & 0x40000000) != 0; // GWL_STYLE, WS_CHILD
+}
+
 extern "user32" fn IsIconic(hwnd: HWND) callconv(WINAPI) i32;
 extern "user32" fn MonitorFromRect(rect: *const RECT, flags: u32) callconv(WINAPI) ?*anyopaque;
 
@@ -698,6 +707,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESU
         }
         if (quits) PostQuitMessage(0);
         return 0;
+    } else if (msg == 0x0007 or msg == 0x0008) { // WM_SETFOCUS / WM_KILLFOCUS
+        _ = PostMessageA(hwnd, WM_KEYBOARD_FOCUS, 0, 0);
     } else if (msg == 0x0231) { // WM_ENTERSIZEMOVE
         g_in_size_move = true;
     } else if (msg == 0x0232) { // WM_EXITSIZEMOVE
@@ -740,6 +751,15 @@ fn wndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESU
         // it fires a WM_SIZE that carries the new scale to the resize callback.
         const rect: *const RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
         _ = SetWindowPos(hwnd, null, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0x0004 | 0x0010); // SWP_NOZORDER | SWP_NOACTIVATE
+        return 0;
+    } else if (msg == 0x02E3) { // WM_DPICHANGED_AFTERPARENT
+        // A child window gets no WM_DPICHANGED: report the new scale at the same
+        // size; the parent resizes it afterwards if it wants to.
+        var cr: RECT = undefined;
+        const dpi = GetDpiForWindow(hwnd);
+        if (dpi > 0 and GetClientRect(hwnd, &cr) != .FALSE) {
+            if (g_resize_cb) |cb| cb(.{ .win32 = .{ .hwnd = hwnd, .hinst = null } }, @intCast(cr.right - cr.left), @intCast(cr.bottom - cr.top), @as(f32, @floatFromInt(dpi)) / 96.0);
+        }
         return 0;
     } else if (msg == 0x0024) { // WM_GETMINMAXINFO
         // Borderless windows (WS_POPUP + WM_NCCALCSIZE) otherwise maximize to the
@@ -874,6 +894,7 @@ pub const Win32Window = struct {
     fn startDrag(ptr: *anyopaque) void {
         const self: *Win32Window = @ptrCast(@alignCast(ptr));
         if (self.hwnd) |hwnd| {
+            if (isChild(hwnd)) return;
             var pt: POINT = undefined;
             _ = GetCursorPos(&pt);
 
@@ -896,6 +917,7 @@ pub const Win32Window = struct {
     fn maximize(ptr: *anyopaque) void {
         const self: *Win32Window = @ptrCast(@alignCast(ptr));
         if (self.hwnd) |hwnd| {
+            if (isChild(hwnd)) return;
             // Toggle: restore if already maximized, else maximize.
             if (IsZoomed(hwnd) != 0) {
                 _ = ShowWindow(hwnd, 9); // SW_RESTORE
@@ -923,7 +945,7 @@ pub const Win32Window = struct {
     fn minimize(ptr: *anyopaque) void {
         const self: *Win32Window = @ptrCast(@alignCast(ptr));
         if (self.hwnd) |hwnd| {
-            _ = ShowWindow(hwnd, 6); // SW_MINIMIZE
+            if (!isChild(hwnd)) _ = ShowWindow(hwnd, 6); // SW_MINIMIZE
         }
     }
 
@@ -1118,6 +1140,40 @@ pub fn workArea() ?platform.Rect {
     };
 }
 
+/// Windows moves the focus between top-level windows, never between a window and
+/// its children: a click has to claim it. A child always does (the child never
+/// had it unless clicked); a top-level one only takes it back from its own
+/// children while active, so a no-activate overlay stays out of the way.
+fn focusOnClick(hwnd: HWND) void {
+    if (GetFocus() == hwnd) return;
+    if (isChild(hwnd) or GetActiveWindow() == hwnd) _ = SetFocus(hwnd);
+}
+
+/// Posted by wndProc to itself on a focus change, so the engine hears of it from
+/// the message pump and never from inside a call that moved the focus.
+const WM_KEYBOARD_FOCUS: UINT = 0x8001; // WM_APP + 1
+
+pub fn hasKeyboard(handle: platform.NativeWindowHandle) bool {
+    return switch (handle) {
+        .win32 => |win| if (win.hwnd) |hwnd| GetFocus() == @as(HWND, @ptrCast(hwnd)) else false,
+        else => true,
+    };
+}
+
+/// The parent chooses a child's size, and the surface accepts 1..8192: a
+/// collapsed pane (0) or a wild value would abort inside wgpu.
+fn childExtent(v: u32) u32 {
+    return std.math.clamp(v, 1, 8192);
+}
+
+pub fn setChildBounds(handle: platform.NativeWindowHandle, x: i32, y: i32, w: u32, h: u32) void {
+    const hwnd: HWND = switch (handle) {
+        .win32 => |win| @ptrCast(win.hwnd orelse return),
+        else => return,
+    };
+    _ = SetWindowPos(hwnd, null, x, y, @intCast(childExtent(w)), @intCast(childExtent(h)), SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     const width = config.width;
     const height = config.height;
@@ -1161,10 +1217,16 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     // area is width×height regardless of DPI.
     const phys_w: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(width)) * scale));
     const phys_h: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(height)) * scale));
-    const style_flags: u32 = 0x80000000 | (if (config.resizable) @as(u32, 0x00040000) else 0);
+    // WS_CLIPCHILDREN: an embedded child (see `child_of`) is never painted over.
+    const child = config.child_of;
+    const resizable = config.resizable and child == null;
+    const style_flags: u32 = 0x02000000 | if (child != null)
+        @as(u32, 0x40000000 | 0x04000000) // WS_CHILD | WS_CLIPSIBLINGS
+    else
+        0x80000000 | (if (resizable) @as(u32, 0x00040000) else 0); // WS_POPUP, WS_THICKFRAME
     // WM_NCCALCSIZE keeps a sizing frame on the left, right and bottom only (none
     // on top), so the window is the client plus that frame on three sides.
-    const frame: i32 = if (config.resizable) blk: {
+    const frame: i32 = if (resizable) blk: {
         const dpi: UINT = @intFromFloat(@round(scale * 96.0));
         break :blk carvedFrame(dpi);
     } else 0;
@@ -1182,14 +1244,20 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     // overlay is never painted once below the window it is supposed to float over.
     // WS_EX_NOACTIVATE (0x08000000) keeps a floating bar from stealing focus from
     // the app the user is actually driving.
-    const ex_style: u32 = if (config.always_on_top) 0x00000008 | 0x08000000 else 0;
+    // WS_EX_NOPARENTNOTIFY (0x4): creating or clicking a child must not wait on
+    // the parent's thread.
+    const ex_style: u32 = if (child != null) 0x00000004 else if (config.always_on_top) 0x00000008 | 0x08000000 else 0;
 
-    const hwnd = CreateWindowExW(ex_style, cls, title_z, style_flags, pos_x, pos_y, win_w, win_h, parent_hwnd, null, hInst, null) orelse return error.CreateWindowFailed;
+    const hwnd = if (child) |c| blk: {
+        const parent: HWND = @ptrFromInt(c.parent);
+        if (IsWindow(parent) == 0) return error.InvalidParentWindow;
+        break :blk CreateWindowExW(ex_style, cls, title_z, style_flags, c.x, c.y, @intCast(childExtent(c.w)), @intCast(childExtent(c.h)), parent, null, hInst, null) orelse return error.CreateWindowFailed;
+    } else CreateWindowExW(ex_style, cls, title_z, style_flags, pos_x, pos_y, win_w, win_h, parent_hwnd, null, hInst, null) orelse return error.CreateWindowFailed;
 
     // Corner rounding and frame border before the first paint, so the window never
     // flashes square or with a mismatched edge.
-    applyCornerPreference(hwnd, config.corners);
-    const dwm_border = config.border_color != null and applyBorderColor(hwnd, config.border_color);
+    if (child == null) applyCornerPreference(hwnd, config.corners);
+    const dwm_border = child == null and config.border_color != null and applyBorderColor(hwnd, config.border_color);
 
     if (config.visible) {
         // A topmost overlay shows without activating; the primary window activates
@@ -1221,9 +1289,13 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     // Re-query for the window's actual monitor (may differ from the system DPI).
     const win_scale = getScale(win32_win);
 
+    // A child was sized in physical pixels; its logical size follows from them.
+    const logical_w: u32 = if (child) |c| @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(childExtent(c.w))) / win_scale)))) else width;
+    const logical_h: u32 = if (child) |c| @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(childExtent(c.h))) / win_scale)))) else height;
+
     return platform.PlatformWindow{
-        .width = width,
-        .height = height,
+        .width = logical_w,
+        .height = logical_h,
         .scale = win_scale,
         .handle = .{ .win32 = .{ .hwnd = hwnd, .hinst = hInst } },
         .ptr = win32_win,
@@ -1269,7 +1341,10 @@ pub fn pollSystemEvents(ctx: ?*anyopaque, input_cb: ?platform.InputCallback) boo
                 // WM_MOUSEMOVE once it exits the client area and drags stick.
                 if (msg.hwnd) |hwnd| {
                     switch (msg.message) {
-                        0x0201, 0x0204 => _ = SetCapture(hwnd),
+                        0x0201, 0x0204 => {
+                            focusOnClick(hwnd);
+                            _ = SetCapture(hwnd);
+                        },
                         0x0202, 0x0205 => _ = ReleaseCapture(),
                         // Arm leave-tracking on the first move after (re)entry so
                         // the OS posts WM_MOUSELEAVE when the pointer exits the window.
@@ -1351,6 +1426,9 @@ pub fn pollSystemEvents(ctx: ?*anyopaque, input_cb: ?platform.InputCallback) boo
                     .ctrl_held = km.ctrl,
                     .alt_held = km.alt,
                 });
+            } else if (msg.message == WM_KEYBOARD_FOCUS) {
+                // The state now, not at posting: a quick loss and regain is one.
+                if (msg.hwnd) |hwnd| cb(ctx, .{ .native_handle = .{ .win32 = .{ .hwnd = hwnd, .hinst = null } }, .event_type = .keyboard_focus, .has_keyboard = GetFocus() == hwnd });
             } else if (msg.message == WM_MOUSELEAVE) {
                 // The pointer left the window — tell the engine so it clears
                 // hover state (TrackMouseEvent disarmed itself; re-armed on next move).

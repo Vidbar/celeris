@@ -10,6 +10,9 @@ pub const window = application.window;
 pub const WindowOptions = application.WindowOptions;
 pub const WindowHandle = application.WindowHandle;
 pub const Placement = application.Placement;
+/// Running inside another process's window: `AppOptions.embed` and its controls.
+pub const Embed = application.Embed;
+pub const embedded = application.embedded;
 /// Window geometry in logical px, as returned by `window.bounds()` / `workArea()`.
 pub const Rect = @import("platform/platform.zig").Rect;
 pub const CornerPreference = @import("platform/platform.zig").CornerPreference;

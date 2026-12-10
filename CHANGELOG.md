@@ -9,6 +9,23 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **Preview any file.** `-Dpreview-file=<path>` takes `preview_<Name>` from a file
+  other than `PreviewOptions.root_source_file`, under the same directory. Add
+  `.celeris_preview_root*.zig` to your `.gitignore`.
+- **Embedded previews (Windows).** The preview accepts `--parent <hwnd>` and
+  `--bounds <x> <y> <w> <h>` and reads `bounds`, `show` and `hide` from stdin.
+  Apps get the same through `AppOptions.embed` and `fw.embedded`.
+- **Behaviour change:** a window that loses the keyboard sends `blur` to its
+  focused node, and `focus` when it gets it back, and shows no caret or focus
+  ring meanwhile. The node stays focused. An `on_blur` handler now also runs when
+  the user switches windows.
+- Windows: a click now gives its window the keyboard focus back from an embedded
+  child, and windows no longer paint over their child windows.
+
 ## 0.19.0 — 2026-12-09
 
 C-ABI v11: `CelerisWindowConfig` gains `no_activate` at its end.

@@ -1,0 +1,4 @@
+.zig-cache/
+zig-out/
+# Written by `zig build preview -Dpreview-file=...`
+.celeris_preview_root*.zig

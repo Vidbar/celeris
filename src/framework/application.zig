@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const log = @import("../core/log.zig");
 const c_api = @import("../c_api.zig");
 const builder = @import("builder.zig");
@@ -127,6 +128,31 @@ pub const AppOptions = struct {
     /// rewritten after every move. Missing parent directories are created. Only
     /// the position is kept, not the size. Windows only; borrowed for the run.
     position_file: ?[]const u8 = null,
+    /// Open inside another window, as a borderless child: no app bar, no taskbar
+    /// entry, no focus taken until clicked. Size, placement and window options
+    /// are ignored. Windows only; elsewhere the window stays top-level.
+    embed: ?Embed = null,
+};
+
+/// The parent window (its HWND) and where to sit in its client area, in physical
+/// pixels. See `AppOptions.embed`.
+pub const Embed = platform.ChildPlacement;
+
+/// Drives the primary window of an app started with `AppOptions.embed`, as its
+/// parent asks. UI thread only (`postTask` from anywhere else).
+pub const embedded = struct {
+    pub fn setBounds(x: i32, y: i32, w: u32, h: u32) void {
+        c_api.setChildBounds(global_engine_id, x, y, w, h);
+    }
+
+    pub fn setVisible(visible: bool) void {
+        c_api.celeris_window_set_visible(global_engine_id, visible);
+    }
+
+    /// Closes the window, which ends `runApp`.
+    pub fn close() void {
+        c_api.celeris_window_close(global_engine_id);
+    }
 };
 
 // ── Window position memory ───────────────────────────────────────────────
@@ -1134,8 +1160,12 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
     // registered later would not reach it.
     registerAppFonts(options.fonts);
 
+    const embed: ?Embed = if (builtin.os.tag == .windows) options.embed else null;
+    // A child moves with its parent: its position is not the user's to remember.
+    const position_file: ?[]const u8 = if (embed == null) options.position_file else null;
+
     const remembered: ?Point = blk: {
-        const path = options.position_file orelse break :blk null;
+        const path = position_file orelse break :blk null;
         const p = loadPosition(path) orelse break :blk null;
         // A monitor unplugged since the last run must not strand the window.
         break :blk if (platform.positionOnScreen(p.x, p.y, options.width)) p else null;
@@ -1164,7 +1194,7 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
         .no_activate = !options.activate,
     };
 
-    const engine_id = c_api.celeris_create_window(&config);
+    const engine_id = c_api.createWindow(&config, embed);
     if (engine_id <= 0) {
         log.warn("failed to create the engine/window: {s}\n", .{std.mem.span(c_api.celeris_last_error())});
         return error.EngineInitFailed;
@@ -1208,7 +1238,7 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
         .root_mount = Root.mount,
         // The system AppBar is framework-owned: buildWrapper mounts it with
         // ctx.mountOwned — no init/register/deinit choreography here.
-        .show_sys_bar = !options.hide_app_bar and !options.is_headless,
+        .show_sys_bar = !options.hide_app_bar and !options.is_headless and embed == null,
         // A caption slot implies custom chrome: the classic bar has nowhere to put it.
         .bar_style = if (options.app_bar != null) .custom else options.app_bar_style,
         .bar_title = options.title,
@@ -1220,7 +1250,7 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
         .bar_foreground = options.app_bar_foreground,
         .bar_divider_color = options.app_bar_divider_color,
         .bar_labels = options.window_control_labels,
-        .outline = options.window_outline,
+        .outline = if (embed == null) options.window_outline else null,
         .outline_radius = outlineRadius(options.window_corners),
     };
     try host.setup(engine_id, options.theme, null);
@@ -1243,9 +1273,9 @@ pub fn runApp(app_instance: anytype, router: *events.EventRouter, options: AppOp
     // A user-initiated close on a secondary window unwinds its host first.
     c_api.celeris_set_close_request_callback(&onCloseRequest);
 
-    g_position_file = options.position_file;
+    g_position_file = position_file;
     g_position_engine = engine_id;
-    if (options.position_file != null) c_api.setWindowMovedCallback(&onWindowMoved);
+    if (position_file != null) c_api.setWindowMovedCallback(&onWindowMoved);
 
     host.rebuild();
 

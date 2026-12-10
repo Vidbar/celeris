@@ -11,6 +11,8 @@
 const std = @import("std");
 
 pub const framework = @import("framework.zig");
+/// For `preview_host.zig` only, which is built as a dependent of this module.
+pub const preview_protocol = @import("preview_protocol.zig");
 pub const c_api = @import("c_api.zig");
 
 pub const internal = struct {
@@ -58,6 +60,7 @@ test {
     _ = @import("framework/testkit_test.zig");
     _ = @import("platform/xdg_portal.zig");
     _ = @import("platform/keysym.zig");
+    _ = @import("preview_protocol.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("platform/uia_test.zig");
     _ = @import("c_api.zig");
 }

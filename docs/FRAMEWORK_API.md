@@ -94,9 +94,11 @@ pub fn main() !void {
 
 ### `runApp` and `AppOptions`
 
-`fw.runApp(app_instance, router, options)` creates the window/engine and mounts `app_instance` reactively (via `mountReactiveFill`, so the app root fills the window). `AppOptions` fields: `.title`, `.width`, `.height`, `.theme` (a `Theme`, e.g. `Theme.fromSeed(color, .dark)`), `.fonts` (see below), `.hide_app_bar` (drop the default title bar), `.app_bar_style` / `.app_bar` / `.app_bar_height` / `.app_bar_divider` / `.app_bar_fill` / `.app_bar_background` / `.app_bar_foreground` / `.app_bar_divider_color` (a custom caption: put your own content in the window chrome, as `examples/titlebar_proto.zig` does), `.window_control_labels` (accessible names of the caption buttons, for localization), `.window_corners`, `.window_outline`, `.placement`, `.activate`, `.position_file` and `.is_headless`.
+`fw.runApp(app_instance, router, options)` creates the window/engine and mounts `app_instance` reactively (via `mountReactiveFill`, so the app root fills the window). `AppOptions` fields: `.title`, `.width`, `.height`, `.theme` (a `Theme`, e.g. `Theme.fromSeed(color, .dark)`), `.fonts` (see below), `.hide_app_bar` (drop the default title bar), `.app_bar_style` / `.app_bar` / `.app_bar_height` / `.app_bar_divider` / `.app_bar_fill` / `.app_bar_background` / `.app_bar_foreground` / `.app_bar_divider_color` (a custom caption: put your own content in the window chrome, as `examples/titlebar_proto.zig` does), `.window_control_labels` (accessible names of the caption buttons, for localization), `.window_corners`, `.window_outline`, `.placement`, `.activate`, `.position_file`, `.embed` and `.is_headless`.
 
 **Where the window opens.** `.placement` takes a `Placement` (`.position`, or `.anchored` to a corner of the work area). `.activate = false` shows the window without taking the focus. `.position_file` names a file where Celeris keeps the position the user left the window at; it wins over `.placement` while that spot is on a monitor. All three are Windows only: on Wayland the compositor decides.
+
+**Inside another window.** `.embed = .{ .parent = hwnd, .x, .y, .w, .h }` (an `fw.Embed`, physical pixels of the parent's client area) opens the app as a borderless child of a window, which may belong to another process: no app bar, no taskbar entry, no focus until clicked. `fw.embedded.setBounds` / `setVisible` / `close` drive it from the UI thread (`fw.application.postTask` from another). Windows only; elsewhere `.embed` is ignored.
 
 
 **Typography (`.fonts`).** An app can set the face its UI is drawn in, instead of
@@ -1002,7 +1004,7 @@ _ = self.focuser.focus(self.view);
 - **Returns false and does nothing** when the node is gone, not `focusable`, disabled, or outside an open modal focus scope (a `Dialog` or `Menu`). This is the same rule Tab follows.
 - **A node built in this pass** has no layout yet, so the request is held and applied after the next layout. If the node is not visible then, the request is dropped.
 - **The focus ring shows** (origin `.programmatic`, like keyboard focus). Use `b.noFocusRing` on the node if your widget paints its own focus indication.
-- **Driving a lifted `focused` signal.** Celeris has no framework-owned focus signal. When a host passes a `*Signal(bool)`, have the widget call `focuser.focus(node)` when the host sets it to `true`. Report focus back from the node's `on_focus` / `on_blur` handlers, and write the signal only when the value changes, so the two directions do not loop.
+- **Driving a lifted `focused` signal.** Celeris has no framework-owned focus signal. When a host passes a `*Signal(bool)`, have the widget call `focuser.focus(node)` when the host sets it to `true`. Report focus back from the node's `on_focus` / `on_blur` handlers, and write the signal only when the value changes, so the two directions do not loop. A window that loses the keyboard also sends `on_blur` to its focused node, and `on_focus` when it gets it back; the node stays focused.
 
 ### Escape hatch: raw action-ids + EventRouter
 

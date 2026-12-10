@@ -17,7 +17,7 @@ pub const NativeWindowHandle = union(enum) {
     },
 };
 
-pub const InputEventType = enum { mouse_down, mouse_up, right_mouse_down, right_mouse_up, mouse_move, mouse_leave, key_down, key_up, char_input, scroll, resize, ime_preedit, ime_commit, drop };
+pub const InputEventType = enum { mouse_down, mouse_up, right_mouse_down, right_mouse_up, mouse_move, mouse_leave, key_down, key_up, char_input, scroll, resize, ime_preedit, ime_commit, drop, keyboard_focus };
 
 pub const InputEvent = struct {
     /// The window the event came from. Optional: synthetic/injected input (the
@@ -37,6 +37,8 @@ pub const InputEvent = struct {
     shift_held: bool = false,
     ctrl_held: bool = false,
     alt_held: bool = false,
+    /// For `keyboard_focus`: whether the window now has the keyboard.
+    has_keyboard: bool = false,
     /// UTF-8 payload for IME events (ime_preedit / ime_commit). Borrowed — valid
     /// only for the duration of the input callback.
     text: []const u8 = "",
@@ -93,6 +95,19 @@ pub const WindowConfig = struct {
     /// hairline ends up with two lines in different colors — matching it here
     /// collapses them into one. Honoured on Windows 11; ignored elsewhere.
     border_color: ?u32 = null,
+    /// Create the window as a borderless child of another window, possibly of
+    /// another process. Replaces size, position and decorations. Windows only.
+    child_of: ?ChildPlacement = null,
+};
+
+/// A parent window and a rectangle in its client area, in physical pixels.
+pub const ChildPlacement = struct {
+    /// The parent's HWND.
+    parent: usize,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
 };
 
 pub const InputCallback = *const fn (ctx: ?*anyopaque, event: InputEvent) void;
@@ -250,6 +265,17 @@ pub fn setMovedCallback(cb: MovedCallback) void {
 /// some monitor, i.e. could be seen and dragged. True where unknowable.
 pub fn positionOnScreen(x: i32, y: i32, w: u32) bool {
     return Impl.positionOnScreen(x, y, w);
+}
+
+/// Moves a `child_of` window inside its parent (physical pixels). Windows only.
+pub fn setChildBounds(handle: NativeWindowHandle, x: i32, y: i32, w: u32, h: u32) void {
+    if (builtin.os.tag == .windows) Impl.setChildBounds(handle, x, y, w, h);
+}
+
+/// Whether keys currently go to this window. Always true where the platform only
+/// reports changes (Wayland).
+pub fn hasKeyboard(handle: NativeWindowHandle) bool {
+    return if (builtin.os.tag == .windows) Impl.hasKeyboard(handle) else true;
 }
 
 pub fn initWindow(config: WindowConfig) !PlatformWindow {

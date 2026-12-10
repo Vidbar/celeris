@@ -26,4 +26,9 @@ sed -i 's|\.dependencies = \.{},|.dependencies = .{ .celeris = .{ .path = "../..
 cd "$work"
 zig build "$@"
 zig build preview-install -Dpreview=Hello "$@"
+# -Dpreview-file: a file in a subfolder that imports from above it.
+mkdir -p src/ui
+printf 'pub const label = "from above";\n' > src/label.zig
+printf 'pub const preview_Nested = @import("../previews.zig").preview_Hello;\ncomptime {\n    _ = @import("../label.zig").label;\n}\n' > src/ui/nested.zig
+zig build preview-install -Dpreview=Nested -Dpreview-file=src/ui/nested.zig "$@"
 echo "template_check: templates/app builds against this checkout"

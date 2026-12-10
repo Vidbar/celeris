@@ -188,6 +188,43 @@ left it (kept in `zig-out/preview/<Name>.position`), so a tool can restart it on
 every save. Close the running preview before building it again: Windows does not
 let a running program be overwritten. Wayland decides position and focus itself.
 
+`-Dpreview-file=<path>` (relative to the build root) takes the component from
+another file, which must be under the directory of `root_source_file` (`src/`
+here), so any file of the app can declare a `pub const preview_<Name>`:
+
+```bash
+zig build preview -Dpreview=Row -Dpreview-file=src/ui/row.zig
+```
+
+It writes `src/.celeris_preview_root_<hash>.zig` so the file's `@import("../...")`
+keep working; keep it out of git (the template's `.gitignore` does). The source
+tree has to be writable, and the module `addPreview` returns is only for
+`addImport`: with this option its root is that generated file.
+
+**Inside another program's window (Windows).** A tool can show the preview over
+one of its own panes. Build with `preview-install`, then start the program:
+
+```text
+zig-out/preview/preview.exe --parent <hwnd> --bounds <x> <y> <w> <h>
+```
+
+The preview becomes a borderless child of that window, in physical pixels of its
+client area. It does not take the focus when it opens; clicking it does. While it
+runs it reads one command per line from stdin: `bounds <x> <y> <w> <h>`, `show`
+and `hide`. Sizes are kept within 1 to 8192 pixels, so send `hide` for a
+collapsed pane. `hide` covers the preview itself, not other windows the component
+opened (a popup menu). Closing stdin ends it, and so does destroying the parent window. The
+parent has to:
+
+- keep stdin open as a pipe for as long as the preview should live;
+- have the `WS_CLIPCHILDREN` style, or it may paint over the preview;
+- call `SetFocus` on its own window when clicked, to get the keyboard back;
+- never block its UI thread waiting for the preview: Windows joins the input
+  queues of the two processes.
+
+A Celeris parent does the two middle ones by itself. On Linux the two flags are
+accepted and ignored.
+
 In your code, `@import("celeris").framework` is the API (`const fw = @import("celeris").framework;`).
 `@import("celeris").c_api` exposes the C-ABI functions to Zig, and
 `@import("celeris").internal` the engine's own modules — unstable, for tooling.

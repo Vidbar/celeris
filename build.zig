@@ -130,7 +130,8 @@ pub fn addRuntimeDeps(
 }
 
 pub const PreviewOptions = struct {
-    /// The app's file of `pub const preview_<Name>` components.
+    /// The app's file of `pub const preview_<Name>` components, and the default
+    /// of -Dpreview-file. Its directory bounds what -Dpreview-file can name.
     root_source_file: std.Build.LazyPath,
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
@@ -138,7 +139,10 @@ pub const PreviewOptions = struct {
 
 /// Adds the steps `preview` (run) and `preview-install` (build only) to a
 /// consumer's build; `-Dpreview=<Name>` picks the component. The program goes to
-/// zig-out/preview/, never zig-out/bin. Returns the module of the previews file,
+/// zig-out/preview/, never zig-out/bin. `-Dpreview-file=<path>` (relative to the
+/// build root) takes the component from another file under the same directory:
+/// a generated `.celeris_preview_root_<hash>.zig` is written there (ignore it in
+/// git), so the file's relative imports keep working. Returns the module of the previews file,
 /// so the app can add the imports its components need:
 ///
 ///     const previews = @import("celeris").addPreview(b, celeris, .{
@@ -147,8 +151,15 @@ pub const PreviewOptions = struct {
 ///         .optimize = optimize,
 ///     });
 pub fn addPreview(b: *std.Build, dep: *std.Build.Dependency, options: PreviewOptions) *std.Build.Module {
+    const file = b.option([]const u8, "preview-file", "File declaring preview_<Name>, relative to the build root");
+    const name_option = b.option([]const u8, "preview", "Component to preview: previews.preview_<Name>");
+    // Without -Dpreview nothing writes the generated root, so do not point at it.
+    const redirect: PreviewRedirect = if (file != null and name_option != null) previewRedirect(b, options.root_source_file, file.?) else .none;
     const previews = b.createModule(.{
-        .root_source_file = options.root_source_file,
+        .root_source_file = switch (redirect) {
+            .generated => |g| b.path(g.root),
+            else => options.root_source_file,
+        },
         .target = options.target,
         .optimize = options.optimize,
     });
@@ -156,12 +167,19 @@ pub fn addPreview(b: *std.Build, dep: *std.Build.Dependency, options: PreviewOpt
 
     const run_step = b.step("preview", "Run the component preview named by -Dpreview=<Name>");
     const install_step = b.step("preview-install", "Build the preview into zig-out/preview without running it");
-    const name = b.option([]const u8, "preview", "Component to preview: previews.preview_<Name>") orelse {
+    const name = name_option orelse {
         const fail = b.addFail("pass -Dpreview=<Name> to choose the component to preview");
         run_step.dependOn(&fail.step);
         install_step.dependOn(&fail.step);
         return previews;
     };
+
+    if (redirect == .invalid) {
+        const fail = b.addFail(redirect.invalid);
+        run_step.dependOn(&fail.step);
+        install_step.dependOn(&fail.step);
+        return previews;
+    }
 
     const host = b.createModule(.{
         .root_source_file = dep.path("src/preview_host.zig"),
@@ -177,11 +195,17 @@ pub fn addPreview(b: *std.Build, dep: *std.Build.Dependency, options: PreviewOpt
     const exe = b.addExecutable(.{ .name = "preview", .root_module = host });
     // No console of its own: one popping up would take the focus.
     exe.subsystem = .windows;
+    if (redirect == .generated) {
+        const write = b.addUpdateSourceFiles();
+        write.addBytesToSource(redirect.generated.contents, redirect.generated.root);
+        exe.step.dependOn(&write.step);
+    }
     const dir: std.Build.InstallDir = .{ .custom = "preview" };
     install_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = dir } }).step);
 
     const run = b.addRunArtifact(exe);
     run.addDirectoryArg(b.graph.path(.install_prefix, "preview"));
+    run.addPassthruArgs(); // zig build preview ... -- --parent <hwnd> --bounds x y w h
     run_step.dependOn(&run.step);
 
     // The runtime library next to the installed preview, as addRuntimeDeps does
@@ -199,6 +223,60 @@ pub fn addPreview(b: *std.Build, dep: *std.Build.Dependency, options: PreviewOpt
         else => {},
     }
     return previews;
+}
+
+const PreviewRedirect = union(enum) {
+    /// Use `PreviewOptions.root_source_file` itself.
+    none,
+    /// A module root, written next to it, that points at the chosen file.
+    generated: struct { root: []const u8, contents: []const u8 },
+    /// Why the chosen file cannot be used.
+    invalid: []const u8,
+};
+
+/// A relative path with `/` separators and no `.` or empty parts; null when it is
+/// absolute or climbs with `..`.
+fn normalizePath(b: *std.Build, path: []const u8) ?[]const u8 {
+    if (std.fs.path.isAbsolute(path)) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var parts = std.mem.tokenizeAny(u8, path, "/\\");
+    while (parts.next()) |part| {
+        if (std.mem.eql(u8, part, "..")) return null;
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (out.items.len > 0) out.append(b.allocator, '/') catch @panic("OOM");
+        out.appendSlice(b.allocator, part) catch @panic("OOM");
+    }
+    return out.items;
+}
+
+/// A Zig module only imports files under its root file's directory, so rooting
+/// the module at the chosen file would break its `@import("../...")`. The root
+/// goes in the default previews file's directory instead.
+fn previewRedirect(b: *std.Build, default: std.Build.LazyPath, file: []const u8) PreviewRedirect {
+    const base = switch (default) {
+        .src_path => |p| if (p.owner == b) normalizePath(b, p.sub_path) else null,
+        else => null,
+    } orelse return .{ .invalid = "-Dpreview-file needs PreviewOptions.root_source_file to come from b.path()" };
+    const dir = std.fs.path.dirnamePosix(base) orelse "";
+    const rest = normalizePath(b, file) orelse "";
+    if (std.mem.eql(u8, rest, base)) return .none;
+
+    const prefix = if (dir.len == 0) "" else b.fmt("{s}/", .{dir});
+    const inside = std.mem.startsWith(u8, rest, prefix) and
+        std.mem.endsWith(u8, rest, ".zig") and std.mem.indexOfScalar(u8, rest, '"') == null;
+    if (!inside) return .{ .invalid = b.fmt("-Dpreview-file={s}: pass a .zig file under {s}/, relative to the build root", .{ file, if (dir.len == 0) "." else dir }) };
+
+    return .{
+        .generated = .{
+            // One root per file: builds of two previews at once must not share it.
+            .root = b.fmt("{s}.celeris_preview_root_{x}.zig", .{ prefix, std.hash.Wyhash.hash(0, rest) }),
+            .contents = b.fmt(
+                "// Generated by `zig build preview -Dpreview-file`; safe to delete.\n" ++
+                    "pub const celeris_preview_file = @import(\"{s}\");\n",
+                .{rest[prefix.len..]},
+            ),
+        },
+    };
 }
 
 const ExampleApp = struct {

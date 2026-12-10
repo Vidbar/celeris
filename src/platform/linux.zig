@@ -593,12 +593,18 @@ fn kEnter(data: ?*anyopaque, kb: ?*c.wl_keyboard, serial: u32, surf: ?*c.wl_surf
     _ = keys;
     conn.last_serial = serial;
     conn.keyboard_focus = windowForSurface(surf);
+    if (conn.keyboard_focus) |win| emitKeyboardFocus(win, true);
 }
 fn kLeave(data: ?*anyopaque, kb: ?*c.wl_keyboard, serial: u32, surf: ?*c.wl_surface) callconv(.c) void {
     _ = data;
     _ = kb;
     conn.last_serial = serial;
-    if (conn.keyboard_focus == windowForSurface(surf)) conn.keyboard_focus = null;
+    const win = windowForSurface(surf);
+    if (conn.keyboard_focus == win) conn.keyboard_focus = null;
+    if (win) |w| emitKeyboardFocus(w, false);
+}
+fn emitKeyboardFocus(win: *Window, has: bool) void {
+    if (conn.input_cb) |cb| cb(conn.input_ctx, .{ .native_handle = nativeHandle(win), .event_type = .keyboard_focus, .has_keyboard = has });
 }
 fn emitKey(win: *Window, ev_type: platform.InputEventType, key_code: u32, shift: bool, ctrl: bool, alt: bool) void {
     if (conn.input_cb) |cb| {

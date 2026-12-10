@@ -547,6 +547,10 @@ pub const EngineState = struct {
     /// initial/programmatic focus.
     focus_highlight_mode: events_mod.FocusHighlightMode = .keyboard,
 
+    /// Whether keys reach this window. Without them the focused node keeps its
+    /// place but is blurred and shows no ring. See `setWindowKeyboard`.
+    has_keyboard: bool = true,
+
     pub const MAX_FOCUS_SCOPES = 8;
     pub const FocusScope = struct { root: reg.NodeId, prev_focus: ?reg.NodeId };
 
@@ -567,6 +571,7 @@ pub const EngineState = struct {
         visible: bool = true,
         quit_on_close: bool = true,
         activate: bool = true,
+        child_of: ?platform_mod.ChildPlacement = null,
     };
 
     fn init(self: *EngineState, headless: bool, win: WindowParams) void {
@@ -635,6 +640,7 @@ pub const EngineState = struct {
         // Visible by default (matches :focus-visible's initial/programmatic-
         // focus default) until a mouse click first switches it to .pointer.
         self.focus_highlight_mode = .keyboard;
+        self.has_keyboard = true;
         self.atlas = null;
         self.backend = null;
         self.focused_node = null;
@@ -676,7 +682,19 @@ pub const EngineState = struct {
                 .visible = win.visible,
                 .quit_on_close = win.quit_on_close,
                 .activate = win.activate,
+                .child_of = win.child_of,
             }) catch null;
+        }
+        // An embedded window takes its size from the parent's rectangle.
+        var width = win.width;
+        var height = win.height;
+        if (win.child_of != null) {
+            if (self.window) |w| {
+                width = w.width;
+                height = w.height;
+                self.renderer.width = width;
+                self.renderer.height = height;
+            }
         }
         var native_handle: ?platform_mod.NativeWindowHandle = null;
         self.scale = 1.0;
@@ -700,6 +718,10 @@ pub const EngineState = struct {
                 }
             }
         }
+        // A window shown without taking the focus gets no focus change to say so.
+        if (!win.activate or win.always_on_top or win.child_of != null) {
+            if (native_handle) |h| self.has_keyboard = platform_mod.hasKeyboard(h);
+        }
         self.current_cursor = .default;
         self.last_maximized = false;
         self.atlas = loadFontAtlas(allocator);
@@ -707,7 +729,9 @@ pub const EngineState = struct {
         // refreshes it each pass (the scale can change with the display).
         if (self.atlas) |*atlas| self.measure_ctx = .{ .atlas = atlas, .scale = self.scale };
 
-        self.backend = wgpu_mod.WgpuBackend.init(allocator, native_handle, win.width, win.height, self.scale, headless, if (self.atlas) |*a| a else null) catch null;
+        // A refused child (dead parent) has no surface to draw on: wgpu would abort.
+        const refused = win.child_of != null and self.window == null and !headless;
+        self.backend = if (refused) null else wgpu_mod.WgpuBackend.init(allocator, native_handle, width, height, self.scale, headless, if (self.atlas) |*a| a else null) catch null;
 
         self.is_initialized = true;
     }
@@ -1151,6 +1175,13 @@ pub export fn celeris_window_set_always_on_top(engine_id: i32, on: bool) void {
     }
 }
 
+/// Moves an embedded window inside its parent (physical pixels).
+pub fn setChildBounds(engine_id: i32, x: i32, y: i32, w: u32, h: u32) void {
+    if (getEngine(engine_id)) |engine| {
+        if (engine.window) |*win| platform_mod.setChildBounds(win.handle, x, y, w, h);
+    }
+}
+
 /// Shows or hides a window without destroying it. Hiding the primary window
 /// is how an app replaces itself with a compact overlay and comes back later — no
 /// HWND hunting, no teardown of its component tree.
@@ -1342,6 +1373,12 @@ pub const CelerisWindowConfig = extern struct {
 /// Creates a window (engine) with full configuration: title, size, and an optional
 /// owner/modal relationship to an existing window. Returns the 1-based id or -1.
 pub export fn celeris_create_window(config: ?*const CelerisWindowConfig) i32 {
+    return createWindow(config, null);
+}
+
+/// `celeris_create_window` plus what only Zig callers have: a foreign parent
+/// window to live inside (see `platform.WindowConfig.child_of`).
+pub fn createWindow(config: ?*const CelerisWindowConfig, child_of: ?platform_mod.ChildPlacement) i32 {
     const c = config orelse return createEngineInternal(false, .{});
 
     var parent_handle: ?platform_mod.NativeWindowHandle = null;
@@ -1370,12 +1407,23 @@ pub export fn celeris_create_window(config: ?*const CelerisWindowConfig) i32 {
         .always_on_top = c.always_on_top,
         .resizable = !c.fixed_size,
         .visible = !c.start_hidden,
-        .activate = !c.no_activate,
+        .activate = !c.no_activate and child_of == null,
+        .child_of = child_of,
         // An owned window never ends the loop: closing an overlay bar must leave
         // the app it belongs to running.
         .quit_on_close = !c.no_quit_on_close and c.parent_engine_id == 0,
     });
     if (id < 0) return id;
+    // A parent that is gone must not leave an engine running without a window.
+    if (child_of != null and !c.is_headless) {
+        if (getEngine(id)) |e| {
+            if (e.window == null) {
+                celeris_deinit(id);
+                setLastError("celeris_create_window: cannot create a child of window 0x{x}", .{child_of.?.parent});
+                return -1;
+            }
+        }
+    }
 
     // Record the engine-level relationship (independent of the OS window) so input
     // gating + cascade-close work even in headless and on platforms where the
@@ -1592,26 +1640,32 @@ fn moveFocus(engine: *EngineState, new_focus: ?reg.NodeId, origin: events_mod.Fo
         if (new_focus) |nf| prov.raiseFocusChanged(nf);
     }
 
-    if (old_focus) |old| {
-        if (engine.registry.getNode(old)) |node| node.render_dirty = true;
-        if (engine.store.getModifier(old, .focusable)) |mod| {
-            const id_str = switch (mod) {
-                .string => |s| s,
-                else => "unknown",
-            };
-            emitEvent(engine, .blur, old, id_str, 0, 0, 0, 0, "", 0);
-        }
-    }
-    if (new_focus) |nf| {
-        if (engine.registry.getNode(nf)) |node| node.render_dirty = true;
-        if (engine.store.getModifier(nf, .focusable)) |mod| {
-            const id_str = switch (mod) {
-                .string => |s| s,
-                else => "unknown",
-            };
-            emitEvent(engine, .focus, nf, id_str, 0, 0, 0, 0, "", 0);
-        }
-    }
+    // A window without the keyboard has nobody to blur or focus: the node hears
+    // of it when the keyboard comes back.
+    if (old_focus) |old| emitFocusChange(engine, old, .blur);
+    if (new_focus) |nf| emitFocusChange(engine, nf, .focus);
+}
+
+fn emitFocusChange(engine: *EngineState, node_id: reg.NodeId, kind: events_mod.EventType) void {
+    if (engine.registry.getNode(node_id)) |node| node.render_dirty = true;
+    if (!engine.has_keyboard) return;
+    const mod = engine.store.getModifier(node_id, .focusable) orelse return;
+    const id_str = switch (mod) {
+        .string => |s| s,
+        else => "unknown",
+    };
+    emitEvent(engine, kind, node_id, id_str, 0, 0, 0, 0, "", 0);
+}
+
+/// The window gained or lost the keyboard: the focused node gets focus or blur,
+/// as in a browser, and stays the focused node.
+fn setWindowKeyboard(engine: *EngineState, has: bool) void {
+    if (engine.has_keyboard == has) return;
+    engine.registry.global_render_dirty = true; // ring appears or goes
+    // `has_keyboard` is true around the emit, which it gates.
+    engine.has_keyboard = true;
+    if (engine.focused_node) |node| emitFocusChange(engine, node, if (has) .focus else .blur);
+    engine.has_keyboard = has;
 }
 
 /// Bridges a store value change to the matching UIA property-changed event. Runs
@@ -2170,6 +2224,9 @@ fn handleOSInput(ctx: ?*anyopaque, event_in: platform_mod.InputEvent) void {
 
     const engine = engine_ptr orelse return;
 
+    // Before the modal gate: opening a modal child is how its owner loses them.
+    if (event_in.event_type == .keyboard_focus) return setWindowKeyboard(engine, event_in.has_keyboard);
+
     // Owner-modal: while a modal child window is alive, its parent ignores all
     // input (clicks/keys/scroll) until the child closes. The child itself has no
     // modal child, so its own input still flows.
@@ -2444,8 +2501,9 @@ fn liveResizeCallback(handle: platform_mod.NativeWindowHandle, width: u32, heigh
     // platform passes the current DPI scale so a runtime DPI change (WM_DPICHANGED
     // / output rescale) updates the engine, not just on first creation.
     if (scale > 0) engine.scale = scale;
-    const logical_w: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(width)) / scale));
-    const logical_h: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(height)) / scale));
+    // At least 1: at 250% and up a 1 px window rounds to 0, which wgpu rejects.
+    const logical_w: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(width)) / scale))));
+    const logical_h: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(height)) / scale))));
 
     if (engine.backend) |*be| {
         be.resize(logical_w, logical_h, scale);
@@ -3556,7 +3614,7 @@ fn bakeAndRenderFrame(engine: *EngineState, render: bool) !void {
     engine.hit_list.clearRetainingCapacity();
     const bz = prof.zoneNamed("bake");
     var orders = renderer_mod.PaintOrders.init(frame_arena.allocator());
-    try renderer_mod.bakeRegistryOrdered(&engine.registry, &engine.store, &prims, &image_prims, &path_prims, &engine.hit_list, &clips, engine.focused_node, engine.focus_ring_color, engine.focus_highlight_mode, frame_arena.allocator(), engine.scale, &orders);
+    try renderer_mod.bakeRegistryOrdered(&engine.registry, &engine.store, &prims, &image_prims, &path_prims, &engine.hit_list, &clips, if (engine.has_keyboard) engine.focused_node else null, engine.focus_ring_color, engine.focus_highlight_mode, frame_arena.allocator(), engine.scale, &orders);
     bz.end();
 
     if (!render) return;
@@ -4355,6 +4413,36 @@ test "Removing the focused node clears focus (no dangling id on a recycled slot)
     const reused = try engine.registry.createNode(.box);
     try engine.store.registerNode(reused);
     try std.testing.expectEqual(@as(?reg.NodeId, null), engine.focused_node);
+}
+
+test "A window without the keyboard blurs its focused node and keeps it" {
+    var engine: EngineState = undefined;
+    engine.init(true, .{});
+    defer engine.deinit();
+    const sa = engine.store.stringAllocator();
+    var nodes: [2]reg.NodeId = undefined;
+    for (&nodes) |*id| {
+        id.* = try engine.registry.createNode(.box);
+        try engine.store.registerNode(id.*);
+        try engine.store.setModifier(id.*, .focusable, .{ .string = try sa.dupe(u8, "f") });
+    }
+    const a, const b = nodes;
+    engine.event_callback = EvLog.record;
+    moveFocus(&engine, a, .pointer);
+
+    EvLog.reset();
+    handleOSInput(&engine, .{ .event_type = .keyboard_focus, .has_keyboard = false });
+    try std.testing.expectEqual(@as(u32, 1), EvLog.count(.blur, a));
+    try std.testing.expectEqual(@as(?reg.NodeId, a), engine.focused_node);
+
+    // A move while away is silent; the new node hears when the keyboard returns.
+    EvLog.reset();
+    moveFocus(&engine, b, .programmatic);
+    try std.testing.expectEqual(@as(usize, 0), EvLog.len);
+    handleOSInput(&engine, .{ .event_type = .keyboard_focus, .has_keyboard = true });
+    handleOSInput(&engine, .{ .event_type = .keyboard_focus, .has_keyboard = true });
+    try std.testing.expectEqual(@as(u32, 1), EvLog.count(.focus, b));
+    try std.testing.expectEqual(@as(usize, 1), EvLog.len);
 }
 
 test "MoveFocus recomputes focus_highlight_mode from origin; .restore preserves it" {
