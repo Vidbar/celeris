@@ -13,6 +13,6 @@
     "celeris_app": "name"
   },
   "post_actions": [
-    { "run": ["zig", "fetch", "--save=celeris", "https://github.com/Vidbar/celeris/archive/refs/tags/v0.19.0.tar.gz"] }
+    { "run": ["zig", "fetch", "--save=celeris", "https://github.com/Vidbar/celeris/archive/refs/tags/v0.20.0.tar.gz"] }
   ]
 }
