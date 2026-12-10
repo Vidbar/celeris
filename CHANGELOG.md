@@ -9,7 +9,7 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
-## Unreleased
+## 0.19.0 — 2026-12-09
 
 C-ABI v11: `CelerisWindowConfig` gains `no_activate` at its end.
 
