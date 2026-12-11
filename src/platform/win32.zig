@@ -611,6 +611,14 @@ var g_resize_hwnd: ?HWND = null;
 
 var g_resize_cb: ?platform.ResizeCallback = null;
 
+/// Hands the resize callback the window's current client size and DPI scale.
+fn reportScale(hwnd: HWND) void {
+    var cr: RECT = undefined;
+    const dpi = GetDpiForWindow(hwnd);
+    if (dpi == 0 or GetClientRect(hwnd, &cr) == .FALSE) return;
+    if (g_resize_cb) |cb| cb(.{ .win32 = .{ .hwnd = hwnd, .hinst = null } }, @intCast(cr.right - cr.left), @intCast(cr.bottom - cr.top), @as(f32, @floatFromInt(dpi)) / 96.0);
+}
+
 pub fn setResizeCallback(cb: platform.ResizeCallback) void {
     g_resize_cb = cb;
 }
@@ -747,19 +755,23 @@ fn wndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESU
         size.cy = @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(cr.bottom - cr.top)) * ratio))) + f_new;
         return 1;
     } else if (msg == 0x02E0) { // WM_DPICHANGED
-        // Windows hands us a suggested rect for the new DPI; moving the window to
-        // it fires a WM_SIZE that carries the new scale to the resize callback.
+        // Windows hands us a suggested rect for the new DPI. Moving the window to
+        // it sends no WM_SIZE when the size stays the same (a maximized window),
+        // so the new scale is reported here too.
         const rect: *const RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
+        var before: RECT = undefined;
+        var after: RECT = undefined;
+        const had = GetClientRect(hwnd, &before) != .FALSE;
         _ = SetWindowPos(hwnd, null, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0x0004 | 0x0010); // SWP_NOZORDER | SWP_NOACTIVATE
+        const same = had and GetClientRect(hwnd, &after) != .FALSE and
+            after.right - after.left == before.right - before.left and
+            after.bottom - after.top == before.bottom - before.top;
+        if (same) reportScale(hwnd);
         return 0;
     } else if (msg == 0x02E3) { // WM_DPICHANGED_AFTERPARENT
         // A child window gets no WM_DPICHANGED: report the new scale at the same
         // size; the parent resizes it afterwards if it wants to.
-        var cr: RECT = undefined;
-        const dpi = GetDpiForWindow(hwnd);
-        if (dpi > 0 and GetClientRect(hwnd, &cr) != .FALSE) {
-            if (g_resize_cb) |cb| cb(.{ .win32 = .{ .hwnd = hwnd, .hinst = null } }, @intCast(cr.right - cr.left), @intCast(cr.bottom - cr.top), @as(f32, @floatFromInt(dpi)) / 96.0);
-        }
+        reportScale(hwnd);
         return 0;
     } else if (msg == 0x0024) { // WM_GETMINMAXINFO
         // Borderless windows (WS_POPUP + WM_NCCALCSIZE) otherwise maximize to the
@@ -1254,6 +1266,19 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
         break :blk CreateWindowExW(ex_style, cls, title_z, style_flags, c.x, c.y, @intCast(childExtent(c.w)), @intCast(childExtent(c.h)), parent, null, hInst, null) orelse return error.CreateWindowFailed;
     } else CreateWindowExW(ex_style, cls, title_z, style_flags, pos_x, pos_y, win_w, win_h, parent_hwnd, null, hInst, null) orelse return error.CreateWindowFailed;
 
+    // The size above assumed the system DPI. A window that landed on a monitor
+    // with another one is resized for it, before anyone sees it.
+    if (child == null) {
+        const dpi = GetDpiForWindow(hwnd);
+        if (dpi > 0 and dpi != sys_dpi) {
+            const s = @as(f32, @floatFromInt(dpi)) / 96.0;
+            const f: i32 = if (resizable) carvedFrame(dpi) else 0;
+            const w: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(width)) * s));
+            const h: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(height)) * s));
+            _ = SetWindowPos(hwnd, null, pos_x + frame - f, pos_y, w + 2 * f, h + f, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
     // Corner rounding and frame border before the first paint, so the window never
     // flashes square or with a mismatched edge.
     if (child == null) applyCornerPreference(hwnd, config.corners);
@@ -1289,9 +1314,11 @@ pub fn initWindow(config: platform.WindowConfig) !platform.PlatformWindow {
     // Re-query for the window's actual monitor (may differ from the system DPI).
     const win_scale = getScale(win32_win);
 
-    // A child was sized in physical pixels; its logical size follows from them.
-    const logical_w: u32 = if (child) |c| @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(childExtent(c.w))) / win_scale)))) else width;
-    const logical_h: u32 = if (child) |c| @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(childExtent(c.h))) / win_scale)))) else height;
+    // The logical size follows from the client area the window really got.
+    var client: RECT = undefined;
+    const sized = GetClientRect(hwnd, &client) != .FALSE and client.right > client.left and client.bottom > client.top;
+    const logical_w: u32 = if (sized) @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(client.right - client.left)) / win_scale)))) else width;
+    const logical_h: u32 = if (sized) @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(client.bottom - client.top)) / win_scale)))) else height;
 
     return platform.PlatformWindow{
         .width = logical_w,
@@ -1477,6 +1504,45 @@ pub fn pollSystemEvents(ctx: ?*anyopaque, input_cb: ?platform.InputCallback) boo
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+const MonitorRects = struct { items: [8]RECT = undefined, len: usize = 0 };
+extern "user32" fn EnumDisplayMonitors(hdc: ?*anyopaque, clip: ?*const RECT, cb: *const fn (?*anyopaque, ?*anyopaque, *const RECT, LPARAM) callconv(WINAPI) windows.BOOL, data: LPARAM) callconv(WINAPI) windows.BOOL;
+
+fn collectMonitor(_: ?*anyopaque, _: ?*anyopaque, rect: *const RECT, data: LPARAM) callconv(WINAPI) windows.BOOL {
+    const list: *MonitorRects = @ptrFromInt(@as(usize, @bitCast(data)));
+    if (list.len < list.items.len) {
+        list.items[list.len] = rect.*;
+        list.len += 1;
+    }
+    return .TRUE;
+}
+
+// Bites only on a machine whose monitors differ in DPI.
+test "A new window's client area matches its logical size on every monitor" {
+    _ = SetProcessDpiAwarenessContext(perMonitorV2());
+    var monitors = MonitorRects{};
+    _ = EnumDisplayMonitors(null, null, collectMonitor, @bitCast(@intFromPtr(&monitors)));
+    const sys = systemScale();
+    for (monitors.items[0..monitors.len]) |m| {
+        for ([_]bool{ true, false }) |resizable| {
+            var window = try initWindow(.{
+                .width = 600,
+                .height = 400,
+                .x = @intFromFloat(@round(@as(f32, @floatFromInt(m.left + 100)) / sys)),
+                .y = @intFromFloat(@round(@as(f32, @floatFromInt(m.top + 100)) / sys)),
+                .visible = false,
+                .resizable = resizable,
+            });
+            defer window.deinit();
+            var client: RECT = undefined;
+            try std.testing.expect(GetClientRect(@ptrCast(window.handle.win32.hwnd.?), &client) != .FALSE);
+            try std.testing.expectEqual(@as(u32, 600), window.width);
+            try std.testing.expectEqual(@as(u32, 400), window.height);
+            try std.testing.expectEqual(@as(i32, @intFromFloat(@round(600 * window.scale))), client.right - client.left);
+            try std.testing.expectEqual(@as(i32, @intFromFloat(@round(400 * window.scale))), client.bottom - client.top);
+        }
+    }
+}
 
 test "The DWM border color is byte-swapped into a COLORREF, alpha dropped" {
     // DWMWA_BORDER_COLOR is write-only (reading it returns E_INVALIDARG), so the

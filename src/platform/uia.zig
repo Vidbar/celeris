@@ -495,6 +495,9 @@ pub const CelerisUiaProvider = struct {
     hwnd: HWND,
     is_root: bool,
     scale: f32,
+    /// Borrowed pointer to the engine's DPI scale, which changes when the window
+    /// moves between monitors. Null (tests) leaves `scale` in charge.
+    live_scale: ?*const f32 = null,
     /// Borrowed pointer to the engine's current focus slot, so GetFocus can
     /// answer without the provider owning focus state. Null when the host
     /// doesn't track focus (tests), in which case GetFocus reports nothing.
@@ -614,6 +617,10 @@ pub const CelerisUiaProvider = struct {
             .focused = null,
         };
         return self;
+    }
+
+    pub fn currentScale(self: *const CelerisUiaProvider) f32 {
+        return if (self.live_scale) |s| s.* else self.scale;
     }
 
     fn addRef(self: *CelerisUiaProvider) u32 {
@@ -1292,7 +1299,7 @@ pub const CelerisUiaProvider = struct {
             var pt = POINT{ .x = 0, .y = 0 };
             _ = ClientToScreen(self.hwnd, &pt);
 
-            const bounds = computeScreenBounds(node.geometry, pt.x, pt.y, self.scale);
+            const bounds = computeScreenBounds(node.geometry, pt.x, pt.y, self.currentScale());
             pRetVal[0] = bounds[0];
             pRetVal[1] = bounds[1];
             pRetVal[2] = bounds[2];
@@ -1324,6 +1331,7 @@ pub const CelerisUiaProvider = struct {
 
         if (CelerisUiaProvider.create(self.allocator, root_id, self.registry, self.store, self.hwnd, true, self.scale)) |root_prov| {
             root_prov.focused = self.focused;
+            root_prov.live_scale = self.live_scale;
             root_prov.engine_id = self.engine_id;
             root_prov.actions = self.actions;
             root_prov.clients_listening = self.clients_listening;
@@ -1351,6 +1359,7 @@ pub const CelerisUiaProvider = struct {
     fn yieldFragment(self: *CelerisUiaProvider, node_id: reg.NodeId, pRetVal: *?*IRawElementProviderFragment) void {
         if (CelerisUiaProvider.create(self.allocator, node_id, self.registry, self.store, self.hwnd, false, self.scale)) |provider| {
             provider.focused = self.focused;
+            provider.live_scale = self.live_scale;
             provider.engine_id = self.engine_id;
             provider.actions = self.actions;
             provider.clients_listening = self.clients_listening;
@@ -1367,6 +1376,7 @@ pub const CelerisUiaProvider = struct {
         if (self.registry.getNode(node_id) == null) return;
         if (CelerisUiaProvider.create(self.allocator, node_id, self.registry, self.store, self.hwnd, false, self.scale)) |p| {
             p.focused = self.focused;
+            p.live_scale = self.live_scale;
             p.engine_id = self.engine_id;
             p.actions = self.actions;
             p.clients_listening = self.clients_listening;
@@ -1399,6 +1409,7 @@ pub const CelerisUiaProvider = struct {
         if (self.registry.getNode(node_id) == null) return;
         if (CelerisUiaProvider.create(self.allocator, node_id, self.registry, self.store, self.hwnd, false, self.scale)) |p| {
             p.focused = self.focused;
+            p.live_scale = self.live_scale;
             p.engine_id = self.engine_id;
             p.actions = self.actions;
             const empty = VARIANT{ .vt = VT_EMPTY, .u = .{ .padding = @splat(0) } };
@@ -1414,7 +1425,7 @@ pub const CelerisUiaProvider = struct {
         // UIA passes physical screen coordinates; the tree is in logical ones.
         var pt = POINT{ .x = 0, .y = 0 };
         _ = ClientToScreen(self.hwnd, &pt);
-        const local = screenToLogical(x, y, pt.x, pt.y, self.scale);
+        const local = screenToLogical(x, y, pt.x, pt.y, self.currentScale());
 
         const walker = UiaTreeWalker{ .registry = self.registry, .store = self.store };
         const target = walker.hitTest(self.node_id, local.x, local.y);

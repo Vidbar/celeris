@@ -233,6 +233,15 @@ pub const UIRegistry = struct {
         node.resize_last_h = -1;
     }
 
+    /// Forgets what was reported, so the next `collectResized` yields every
+    /// solved observed node again.
+    pub fn resetResizeReports(self: *UIRegistry) void {
+        for (self.resize_observers.items) |id| {
+            self.nodes.items[id].resize_last_w = -1;
+            self.nodes.items[id].resize_last_h = -1;
+        }
+    }
+
     /// Appends to `out` every observed node whose solved border-box size changed
     /// (beyond `RESIZE_EPSILON`) since it was last reported, and records the new
     /// size as reported. Call right after a layout solve. Collected into a list

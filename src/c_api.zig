@@ -685,10 +685,11 @@ pub const EngineState = struct {
                 .child_of = win.child_of,
             }) catch null;
         }
-        // An embedded window takes its size from the parent's rectangle.
+        // On Windows the window says what size it got: an embedded one takes the
+        // parent's rectangle.
         var width = win.width;
         var height = win.height;
-        if (win.child_of != null) {
+        if (builtin.os.tag == .windows) {
             if (self.window) |w| {
                 width = w.width;
                 height = w.height;
@@ -705,6 +706,7 @@ pub const EngineState = struct {
                 if (native_handle.?.win32.hwnd) |hwnd| {
                     if (uia.CelerisUiaProvider.create(allocator, 0, &self.registry, &self.store, @ptrCast(hwnd), true, self.scale)) |provider| {
                         provider.focused = &self.focused_node;
+                        provider.live_scale = &self.scale;
                         // Hand over the IRawElementProviderSimple interface, not
                         // the Zig struct: UiaReturnRawElementProvider expects a
                         // COM pointer, and relying on `simple` being field 0
@@ -1173,6 +1175,23 @@ pub export fn celeris_window_set_always_on_top(engine_id: i32, on: bool) void {
     if (getEngine(engine_id)) |engine| {
         if (engine.window) |*win| win.setAlwaysOnTop(on);
     }
+}
+
+/// The window's DPI scale (physical pixels per logical one), 1.0 for no window.
+pub fn windowScale(engine_id: i32) f32 {
+    const engine = getEngine(engine_id) orelse return 1.0;
+    return engine.scale;
+}
+
+/// Adopts the window's new DPI scale. Every `on_resize` node is reported again
+/// after the next solve: its size in physical pixels changed even where its
+/// logical size did not.
+fn setScale(engine: *EngineState, scale: f32) void {
+    if (!(scale > 0) or scale == engine.scale) return;
+    engine.scale = scale;
+    // Widgets measure text (carets, ellipsis) at the scale it is painted with.
+    if (engine.atlas != null) engine.measure_ctx.scale = scale;
+    engine.registry.resetResizeReports();
 }
 
 /// Moves an embedded window inside its parent (physical pixels).
@@ -2500,7 +2519,7 @@ fn liveResizeCallback(handle: platform_mod.NativeWindowHandle, width: u32, heigh
     // The OS reports physical pixels (DPI-aware); the engine works in logical. The
     // platform passes the current DPI scale so a runtime DPI change (WM_DPICHANGED
     // / output rescale) updates the engine, not just on first creation.
-    if (scale > 0) engine.scale = scale;
+    setScale(engine, scale);
     // At least 1: at 250% and up a 1 px window rounds to 0, which wgpu rejects.
     const logical_w: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(width)) / scale))));
     const logical_h: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(height)) / scale))));
@@ -5446,6 +5465,33 @@ test "C-ABI: animate_style interpolates, cancel stops it, non-numeric keys refus
 // Every path by which a host writes a property — string setters, animations and
 // signal bindings — has to produce exactly that tag, or the next bake reads an
 // inactive union field (a panic in safe builds, garbage in ReleaseFast).
+
+test "A new DPI scale reports on_resize nodes again at the same size" {
+    const host = headlessEngineForTest() orelse return error.SkipZigTest;
+    defer celeris_deinit(host.id);
+    const engine = host.engine;
+
+    const node: u32 = @intCast(celeris_node_create(host.id, 0));
+    try engine.registry.observeResize(node);
+    var flex = layout_mod.LayoutEngine.init(&engine.registry, &engine.store, null);
+    flex.solve(node, 0, 0, 200, 100);
+
+    var changed: std.ArrayListUnmanaged(reg.UIRegistry.Resized) = .empty;
+    defer changed.deinit(std.testing.allocator);
+    try engine.registry.collectResized(&changed, std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), changed.items.len);
+
+    // The same scale is not a change.
+    changed.clearRetainingCapacity();
+    setScale(engine, engine.scale);
+    try engine.registry.collectResized(&changed, std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), changed.items.len);
+
+    setScale(engine, 1.5);
+    try std.testing.expectEqual(@as(f32, 1.5), windowScale(host.id));
+    try engine.registry.collectResized(&changed, std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 1), changed.items.len);
+}
 
 fn headlessEngineForTest() ?struct { id: i32, engine: *EngineState } {
     const config = CelerisConfig{ .is_headless = true };

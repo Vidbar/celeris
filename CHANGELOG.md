@@ -9,6 +9,19 @@ The C-ABI has its own counter, `CELERIS_ABI_VERSION` in `include/celeris.h`
 exported surface changes; until 1.0 that can include breaking changes, which are
 listed here as well.
 
+## Unreleased
+
+No C-ABI change.
+
+- **DPI scale.** `fw.window.scale()` and `WindowHandle.scale()`.
+- **BREAKING (behaviour):** `on_resize` also fires when the window's DPI scale
+  changes, even at the same logical size. A handler that must only react to
+  logical size changes should compare `ev.width`/`ev.height` with the last ones.
+- Windows: a DPI change that leaves the window's size alone now updates the scale.
+- Windows: UI Automation bounds and hit-testing follow a DPI change.
+- Windows: a window opened on a monitor whose DPI differs from the system's is no
+  longer stretched until its first resize.
+
 ## 0.20.0 — 2026-12-10
 
 No C-ABI change.

@@ -689,6 +689,12 @@ pub const WindowHandle = struct {
         return getBoundsOf(self.engine_id);
     }
 
+    /// This window's DPI scale (see `window.scale`); 1.0 once it is closed.
+    pub fn scale(self: WindowHandle) f32 {
+        if (self.live() == null) return 1.0;
+        return c_api.windowScale(self.engine_id);
+    }
+
     pub fn setAlwaysOnTop(self: WindowHandle, on: bool) void {
         if (self.live() == null) return;
         c_api.celeris_window_set_always_on_top(self.engine_id, on);
@@ -898,6 +904,12 @@ pub const window = struct {
     /// bar and restoring the saved rect afterwards.
     pub fn setBounds(x: i32, y: i32, w: u32, h: u32) void {
         c_api.celeris_window_set_bounds(global_engine_id, x, y, w, h);
+    }
+
+    /// Physical pixels per logical pixel of the main window (1.0 = 96 DPI, and
+    /// before `runApp`). A change re-reports every `on_resize` node.
+    pub fn scale() f32 {
+        return c_api.windowScale(global_engine_id);
     }
 
     /// The main window's current outer bounds, to save before shrinking it.

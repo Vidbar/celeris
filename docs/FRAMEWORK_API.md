@@ -100,6 +100,24 @@ pub fn main() !void {
 
 **Inside another window.** `.embed = .{ .parent = hwnd, .x, .y, .w, .h }` (an `fw.Embed`, physical pixels of the parent's client area) opens the app as a borderless child of a window, which may belong to another process: no app bar, no taskbar entry, no focus until clicked. `fw.embedded.setBounds` / `setVisible` / `close` drive it from the UI thread (`fw.application.postTask` from another). Windows only; elsewhere `.embed` is ignored.
 
+**DPI scale.** `fw.window.scale()` is the main window's physical pixels per logical one (1.0 = 96 DPI); a `WindowHandle` has `scale()` too. In a secondary window use its handle's `scale()`: `fw.window.scale()` always reads the main one. On Linux the scale is a whole number from the first output, and a change is picked up only at the window's next configure. When it changes, every `on_resize` node is reported again, even at the same logical size. A parent that places an embedded child over a pane therefore needs one `on_resize` handler on that pane, converting each edge and not the width, as the painter does:
+
+```zig
+// In build: self.layout = ctx.layoutReader();
+// self.pane = try ctx.boxNode(.{ .grow = 1, .on_resize = ctx.handler(self, placeChild) }, .{});
+fn placeChild(self: *Self, _: fw.events.Event) void {
+    const r = self.layout.rect(self.pane) orelse return;
+    const s = fw.window.scale();
+    const x: i32 = @intFromFloat(@round(r.x * s));
+    const y: i32 = @intFromFloat(@round(r.y * s));
+    const w: u32 = @intFromFloat(@round((r.x + r.w) * s) - @round(r.x * s));
+    const h: u32 = @intFromFloat(@round((r.y + r.h) * s) - @round(r.y * s));
+    self.sendBounds(x, y, w, h); // your channel to the child
+}
+```
+
+`on_resize` reports size, not position: a pane that moves without changing size is not reported. If something else can shift it, put the same handler on the node whose size does (a sibling before it, or the root).
+
 
 **Typography (`.fonts`).** An app can set the face its UI is drawn in, instead of
 inheriting whatever the host's font scan turns up first:
@@ -905,7 +923,7 @@ fn onFilterChanged(self: *MyApp, ev: fw.events.Event) void {
 
 ### Size changes (`on_resize`)
 
-`.on_resize = ctx.handler(self, onResize)` on a box (or `ctx.onResize(id, h)` for a node opened with the raw builder) reports the node's **solved border-box size** in `ev.width` / `ev.height` (logical px). The equivalent of the web's `ResizeObserver`.
+`.on_resize = ctx.handler(self, onResize)` on a box (or `ctx.onResize(id, h)` for a node opened with the raw builder) reports the node's **solved border-box size** in `ev.width` / `ev.height` (logical px). The equivalent of the web's `ResizeObserver`. It also fires when the window's DPI scale changes (see `fw.window.scale`), even if the logical size is unchanged.
 
 - **When.** After every layout solve that changed the node's size by ≥ 0.5px, and **once after the first solve** — so a widget that needs its real size (a virtualizer, a canvas) gets it without polling and without `measuredSize`'s first-build `null`.
 - **Before the frame is presented.** The engine solves, delivers the size changes, and if a handler dirtied layout (a virtualizer materializing the rows that now fit) solves once more and delivers again, then renders. So the frame that shows the new size already shows what the handlers built for it — no frame with blank rows. Never inside the solve itself; a node reports at most once per solve. Changes from that second pass that dirty layout again land in the next frame (no unbounded loop).
